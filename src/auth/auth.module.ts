@@ -11,6 +11,7 @@ import { AuthController } from './auth.controller.js';
 import { DevAuthController } from './dev-auth.controller.js';
 import { AuthService } from './auth.service.js';
 import { JwtCookieAuth, JwtHeaderAuth } from './jwt-auth.providers.js';
+import { KakaoLinkController } from './kakao-link.controller.js';
 import { KakaoClient } from './kakao.client.js';
 import { TypeOrmRefreshTokenStore } from './typeorm-refresh-token.store.js';
 
@@ -46,7 +47,7 @@ declare module '@nestjs/authentication' {
     }),
     MeModule,
   ],
-  controllers: [AuthController, DevAuthController],
+  controllers: [AuthController, DevAuthController, KakaoLinkController],
   providers: [
     AuthService,
     KakaoClient,

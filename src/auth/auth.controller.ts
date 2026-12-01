@@ -36,7 +36,7 @@ import type { User } from '../database/schema/entities/auth/user.entity.js';
 import { meResponseSchema, type MeResponse } from '../me/me.schemas.js';
 import { MeService } from '../me/me.service.js';
 import { clearAuthCookies, durationMs, readCookie, setAuthCookies } from './auth-cookies.js';
-import { ACCESS_COOKIE, AUTH_CONFIG, KAKAO_STATE_COOKIE, REFRESH_COOKIE } from './auth.constants.js';
+import { ACCESS_COOKIE, AUTH_CONFIG, KAKAO_LINK_COOKIE, KAKAO_STATE_COOKIE, REFRESH_COOKIE } from './auth.constants.js';
 import {
   emailCodeRequestSchema,
   emailCodeVerifySchema,
@@ -50,6 +50,7 @@ import {
   type SignupInput,
 } from './auth.schemas.js';
 import { AuthService, EMAIL_CODE_MAX_ATTEMPTS, EMAIL_CODE_RESEND_SECONDS, EMAIL_CODE_TTL_MINUTES } from './auth.service.js';
+import { KAKAO_LINK_TTL_MS, verifyKakaoLinkTicket } from './kakao-link.js';
 import { KAKAO_STATE_COOKIE_PATH, issueKakaoState } from './kakao-state.js';
 import { KakaoClient } from './kakao.client.js';
 
@@ -220,13 +221,33 @@ export class AuthController {
       'Redirect URI와 다른 호스트(예: `127.0.0.1`)로 열면 먼저 Redirect URI 호스트(예: `localhost`)의 `/auth/kakao`로 302 이동합니다 (state 쿠키가 콜백에 실리도록).',
     ].join('\n\n'),
   })
+  @ApiQuery({ name: 'link', required: false, description: '카카오 연결 모드. `GET /api/me/kakao/link`가 붙여 보내는 티켓 (직접 만들지 마세요)' })
   @ApiResponse({ status: 302, description: '카카오 로그인 화면(kauth.kakao.com)으로 이동, 또는 Redirect URI 호스트로 먼저 이동' })
-  kakaoStart(@Req() req: Request, @Res() res: Response) {
+  @ApiUnauthorizedResponse({ description: '연결 티켓이 틀렸거나 만료됨(10분) → 계정 화면에서 다시 시작' })
+  kakaoStart(@Query('link') link: string | undefined, @Req() req: Request, @Res() res: Response) {
     // state 쿠키는 호스트별: 127.0.0.1 에서 심으면 localhost 콜백에 실려 가지 않아 "만료" → Redirect URI 호스트로 먼저 이동
     const callback = new URL(this.config.kakao.redirectUri);
     if (req.headers.host !== callback.host) {
-      res.redirect(new URL('/auth/kakao', callback).toString());
+      const start = new URL('/auth/kakao', callback);
+      if (link) start.searchParams.set('link', link);
+      res.redirect(start.toString());
       return;
+    }
+    if (link) {
+      if (!verifyKakaoLinkTicket(this.config.jwt.accessSecret, link)) {
+        throw new UnauthorizedException('카카오 연결 요청이 만료되었습니다. 계정 화면에서 다시 시작해 주세요.');
+      }
+      // 콜백까지 들고 감 (state 쿠키와 같은 경로·수명)
+      res.cookie(KAKAO_LINK_COOKIE, link, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: this.config.secureCookies,
+        path: KAKAO_STATE_COOKIE_PATH,
+        maxAge: KAKAO_LINK_TTL_MS,
+      });
+    } else {
+      // 전에 시작하다 만 연결이 이번 로그인을 연결로 바꾸지 않게
+      res.clearCookie(KAKAO_LINK_COOKIE, { path: KAKAO_STATE_COOKIE_PATH });
     }
     const state = issueKakaoState(res, this.config.secureCookies);
     res.redirect(this.kakao.authorizeUrl(state));
@@ -243,6 +264,7 @@ export class AuthController {
       '`/api` 접두사 없음. 직접 부르지 마세요. 카카오 로그인 후 브라우저가 이 주소로 돌아옵니다.',
       `state를 쿠키와 비교하고, 맞으면 처음이면 가입까지 한 뒤 ${COOKIE_NOTE} 그다음 \`${AFTER_LOGIN_URL}\`로 303 이동합니다.`,
       '같은 콜백 주소가 다시 열려도(새로고침·뒤로가기) 이미 로그인돼 있으면 401 대신 내 정보로 이동합니다.',
+      '카카오 연결 모드(`GET /api/me/kakao/link`로 시작)면 로그인하지 않고 그 계정에 카카오를 연결한 뒤, 연결을 시작한 호스트의 `/api/me`로 303 이동합니다.',
     ].join('\n\n'),
   })
   @ApiQuery({ name: 'code', required: false, description: '카카오 인가 코드' })
@@ -252,6 +274,7 @@ export class AuthController {
   @ApiBadRequestResponse({ description: 'code가 없음' })
   @ApiUnauthorizedResponse({ description: '로그인 취소, state 불일치·만료(10분), 인가 코드가 틀렸거나 이미 씀 → `/auth/kakao`에서 다시 시작' })
   @ApiForbiddenResponse({ description: '정지된 계정' })
+  @ApiConflictResponse({ description: '(연결 모드) 이 카카오가 이미 다른 계정에 연결됐거나, 이 계정에 이미 다른 카카오가 연결됨' })
   async kakaoCallback(
     @Query('code') code: string | undefined,
     @Query('state') state: string | undefined,
@@ -260,7 +283,9 @@ export class AuthController {
     @Res() res: Response,
   ) {
     const expected = readCookie(req.headers.cookie, KAKAO_STATE_COOKIE);
+    const linkTicket = readCookie(req.headers.cookie, KAKAO_LINK_COOKIE);
     res.clearCookie(KAKAO_STATE_COOKIE, { path: KAKAO_STATE_COOKIE_PATH });
+    res.clearCookie(KAKAO_LINK_COOKIE, { path: KAKAO_STATE_COOKIE_PATH });
     if (error) throw new UnauthorizedException('카카오 로그인이 취소되었습니다.');
     if (!state || !expected || !sameString(state, expected)) {
       // 방금 성공한 콜백이 한 번 더 열린 경우(state 쿠키는 이미 지워짐): 이미 로그인돼 있으면 "만료" 대신 내 정보로
@@ -268,6 +293,13 @@ export class AuthController {
       throw new UnauthorizedException('로그인 요청이 만료되었습니다. /auth/kakao 에서 다시 시작해 주세요.');
     }
     if (!code) throw new BadRequestException('code가 없습니다.');
+    if (linkTicket) {
+      // 연결 모드: 로그인하지 않고, 티켓의 계정에 이 카카오를 붙인 뒤 시작한 호스트로 돌아감
+      const ticket = verifyKakaoLinkTicket(this.config.jwt.accessSecret, linkTicket);
+      if (!ticket) throw new UnauthorizedException('카카오 연결 요청이 만료되었습니다. 계정 화면에서 다시 시작해 주세요.');
+      await this.auth.linkKakao(ticket.userId, code);
+      return res.redirect(303, ticket.returnTo);
+    }
     const user = await this.auth.loginWithKakao(code, req.ip);
     await this.setTokens(user, 'kakao', res);
     res.redirect(303, AFTER_LOGIN_URL);
