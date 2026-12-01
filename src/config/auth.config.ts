@@ -9,7 +9,10 @@ export interface AuthConfig {
     redirectUri: string;
     /** 카카오 JavaScript SDK 키 (브라우저 로그인 버튼용). 없으면 SDK 로그인 버튼 비활성 */
     javascriptKey?: string;
-    /** 개발 환경에서만 true: 인가 요청에 prompt=login을 붙여 카카오 세션이 있어도 매번 로그인 화면을 띄움 */
+    /**
+     * true면 인가 요청에 prompt=login을 붙여 카카오 세션·이전 동의가 있어도 매번 카카오 로그인 화면을 띄움.
+     * KAKAO_FORCE_LOGIN=true/false로 정하고, 없으면 개발 환경에서만 true
+     */
     forceLogin: boolean;
     /** 로그인할 때 요청할 동의항목 (쉼표 구분). 카카오 콘솔 > 동의항목에서 켜 둔 항목만 넣을 수 있음 */
     scope: string;
@@ -36,6 +39,15 @@ function duration(get: EnvGetter, key: string, fallback: string): Duration {
   return value as Duration;
 }
 
+/** true/false 환경 변수. 비어 있으면 기본값 */
+function flag(get: EnvGetter, key: string, fallback: boolean): boolean {
+  const value = get(key)?.trim().toLowerCase();
+  if (!value) return fallback;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  throw new Error(`환경 변수 ${key}="${value}" 는 true 또는 false 여야 합니다.`);
+}
+
 function required(get: EnvGetter, key: string): string {
   const value = get(key);
   if (value === undefined || value === '') {
@@ -52,7 +64,7 @@ export function authConfig(get: EnvGetter): AuthConfig {
       clientSecret: get('KAKAO_CLIENT_SECRET') || undefined,
       redirectUri: required(get, 'KAKAO_REDIRECT_URI'),
       javascriptKey: get('KAKAO_JAVASCRIPT_KEY') || undefined,
-      forceLogin: !production,
+      forceLogin: flag(get, 'KAKAO_FORCE_LOGIN', !production),
       scope: (get('KAKAO_SCOPE') || DEFAULT_KAKAO_SCOPE).replace(/\s+/g, ''),
     },
     jwt: {
