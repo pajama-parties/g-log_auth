@@ -29,7 +29,7 @@ export class DevAuthController {
   @Get()
   page(@Req() req: Request, @Res() res: Response) {
     if (this.config.secureCookies) throw new NotFoundException();
-    const { javascriptKey, redirectUri, forceLogin } = this.config.kakao;
+    const { javascriptKey, redirectUri, forceLogin, scope } = this.config.kakao;
     // state 쿠키는 호스트별이라 127.0.0.1 에서 열면 localhost 콜백에 실려 가지 않음 → Redirect URI 호스트로 맞춤
     const callbackHost = new URL(redirectUri).host;
     if (req.headers.host !== callbackHost) {
@@ -43,6 +43,7 @@ export class DevAuthController {
           javascriptKey: javascriptKey ?? null,
           redirectUri,
           forceLogin,
+          scope,
           // SMTP 설정이 없으면 메일 대신 서버 로그에 코드가 찍힘 (mail.config.ts)
           mailToLog: !this.env.get<string>('SMTP_USER'),
         }),
@@ -65,6 +66,7 @@ interface PageConfig {
   javascriptKey: string | null;
   redirectUri: string;
   forceLogin: boolean;
+  scope: string;
   mailToLog: boolean;
 }
 
@@ -138,7 +140,7 @@ function renderPage(config: PageConfig): string {
       return;
     }
     const { state } = await res.json();
-    const options = { redirectUri: CONFIG.redirectUri, state };
+    const options = { redirectUri: CONFIG.redirectUri, state, scope: CONFIG.scope };
     if (CONFIG.forceLogin) options.prompt = 'login'; // 개발용: 카카오 세션이 있어도 로그인 화면 표시
     Kakao.Auth.authorize(options);
   });

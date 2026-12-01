@@ -66,6 +66,15 @@ async function createUserWithProfile(em: EntityManager, fields: Partial<User>, n
   return user;
 }
 
+/**
+ * 닉네임이 기본값('식물 집사')인 계정에 카카오 닉네임 채우기 (닉네임 동의 전에 가입했거나, 코드 로그인으로 만든 계정에 카카오를 연결).
+ * 사용자가 직접 바꾼 닉네임은 덮어쓰지 않음 (카카오 닉네임이 바뀌어도 우리 닉네임은 유지)
+ */
+async function fillNicknameFromKakao(em: EntityManager, userId: number, kakaoNickname: string | null): Promise<void> {
+  if (!kakaoNickname?.trim()) return;
+  await em.update(UserProfile, { userId, nickname: DEFAULT_NICKNAME }, { nickname: nicknameOf(kakaoNickname) });
+}
+
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
@@ -296,6 +305,7 @@ export class AuthService {
     const existing = await this.findByKakaoId(profile.id);
     if (existing) {
       await this.fillEmailFromKakao(existing, kakaoEmail);
+      await fillNicknameFromKakao(this.db.manager, existing.id, profile.nickname);
       return existing;
     }
 
@@ -341,6 +351,7 @@ export class AuthService {
         await em.delete(AuthToken, { userId: user.id, purpose: 'EMAIL_VERIFY' });
         user.emailVerified = true;
       }
+      await fillNicknameFromKakao(em, user.id, profile.nickname);
     } else {
       const fields: Partial<User> = plan === 'new-with-email' ? { email: kakaoEmail, emailVerified: true } : { email: null };
       user = await createUserWithProfile(em, fields, profile.nickname);
@@ -406,6 +417,7 @@ export class AuthService {
       throw new ConflictException('이미 카카오 계정이 연결되어 있습니다. 연결을 해제한 뒤 다시 시도해 주세요.');
     }
     await this.fillEmailFromKakao(user, normalizeEmail(profile.email));
+    await fillNicknameFromKakao(this.db.manager, userId, profile.nickname);
   }
 
   /**

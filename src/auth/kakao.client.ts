@@ -43,6 +43,8 @@ export class KakaoClient {
       client_id: this.config.kakao.clientId,
       redirect_uri: this.config.kakao.redirectUri,
       state,
+      // 동의하지 않았던 항목이 있으면 카카오가 추가 동의 화면을 띄움
+      scope: this.config.kakao.scope,
     });
     // 개발용: 카카오 로그인 세션이 남아 있어도 로그인 화면을 다시 띄워 인증 과정을 반복 테스트
     if (this.config.kakao.forceLogin) params.set('prompt', 'login');
@@ -89,6 +91,9 @@ export class KakaoClient {
     }
     const user = (await res.json()) as KakaoUserResponse;
     const account = user.kakao_account ?? {};
+    if (!account.profile?.nickname) {
+      this.logger.warn('카카오가 닉네임을 주지 않음 → 기본 닉네임으로 가입. 카카오 콘솔 > 동의항목에서 "닉네임"을 켰는지 확인하세요.');
+    }
     return {
       id: String(user.id),
       nickname: account.profile?.nickname ?? null,

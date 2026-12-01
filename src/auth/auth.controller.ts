@@ -122,7 +122,7 @@ export class AuthController {
   @Post('kakao')
   @HttpCode(200)
   @Throttle(SIGN_IN_LIMIT)
-  @ApiOperation({ summary: '카카오 로그인', description: `프런트가 받은 카카오 인가 코드로 로그인합니다. 처음이면 가입까지. ${COOKIE_NOTE}` })
+  @ApiOperation({ summary: '카카오 로그인', description: `프런트가 받은 카카오 인가 코드로 로그인합니다. 처음이면 가입까지 하고, 닉네임은 카카오 닉네임으로 정합니다 (동의하지 않았으면 '식물 집사'. 나중에 동의하고 로그인하면 그때 채움). ${COOKIE_NOTE}` })
   @ApiOkResponse({ description: '내 정보(한 건짜리 배열)', schema: openApiArray(meResponseSchema) })
   @ApiUnauthorizedResponse({ description: '인가 코드가 틀렸거나 이미 썼거나 만료됨' })
   @ApiForbiddenResponse({ description: '정지된 계정' })
