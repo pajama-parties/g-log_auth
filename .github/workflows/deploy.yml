@@ -1,0 +1,29 @@
+# 배포: auth의 main에 push(= PR merge)되면 g-log_service의 Deploy 워크플로를 실행한다.
+# 운영 서버의 self-hosted runner는 g-log_service 저장소에 등록돼 있으므로, auth는 서비스 배포를 대신 실행시키기만 한다.
+# 서비스 Deploy가 서버의 auth 폴더를 이 저장소의 main으로 바꾸고 전체 스택(auth·migrate 포함)을 다시 빌드한다.
+#
+# 필요한 secret: SERVICE_DEPLOY_TOKEN
+#   GitHub > Settings > Developer settings > Fine-grained tokens 에서 만든 토큰.
+#   Resource owner: pajama-parties, Repository: g-log_service 하나, 권한: Actions = Read and write
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    name: 서비스 Deploy 실행 (auth 포함 운영 서버 배포)
+    runs-on: ubuntu-latest
+    steps:
+      - name: g-log_service Deploy 워크플로 실행
+        env:
+          GH_TOKEN: ${{ secrets.SERVICE_DEPLOY_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::SERVICE_DEPLOY_TOKEN secret이 없습니다. 워크플로 파일 맨 위 설명대로 토큰을 만들어 이 저장소 Settings > Secrets and variables > Actions에 넣어 주세요."
+            exit 1
+          fi
+          gh workflow run deploy.yml --repo pajama-parties/g-log_service --ref main
+          echo "g-log_service Deploy를 실행했습니다. 결과: https://github.com/pajama-parties/g-log_service/actions/workflows/deploy.yml"
