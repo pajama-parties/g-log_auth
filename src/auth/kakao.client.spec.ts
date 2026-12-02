@@ -80,3 +80,11 @@ describe('KakaoClient.unlink', () => {
     expect(await client.unlink('1')).toBe(false);
   });
 });
+
+describe('KakaoClient.authorizeUrl forceLogin 옵션', () => {
+  it('운영 환경이어도 forceLogin: true(로그아웃·탈퇴한 브라우저)면 이번 요청만 prompt=login', () => {
+    const client = clientFor('production');
+    expect(new URL(client.authorizeUrl('s', { forceLogin: true })).searchParams.get('prompt')).toBe('login');
+    expect(new URL(client.authorizeUrl('s', { forceLogin: false })).searchParams.has('prompt')).toBe(false);
+  });
+});

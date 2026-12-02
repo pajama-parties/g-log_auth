@@ -11,7 +11,7 @@ import type { App } from 'supertest/types.js';
 import type { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module.js';
 import { configureApp } from '../src/app.setup.js';
-import { AUTH_CONFIG, KAKAO_STATE_COOKIE } from '../src/auth/auth.constants.js';
+import { AUTH_CONFIG, KAKAO_REAUTH_COOKIE, KAKAO_STATE_COOKIE } from '../src/auth/auth.constants.js';
 import { KakaoClient, type KakaoProfile } from '../src/auth/kakao.client.js';
 import type { AuthConfig } from '../src/config/auth.config.js';
 import { OAuthAccount } from '../src/database/schema/entities/auth/oauth-account.entity.js';
@@ -33,6 +33,8 @@ describe('인증 (e2e)', () => {
   let profile: KakaoProfile = { id: kakaoId, nickname: '테스트 집사', email: null, profileImageUrl: null };
   /** 카카오 앱 연결 끊기 (탈퇴 때 부름) */
   const kakaoUnlink = vi.fn(async (_kakaoUserId: string) => true);
+  /** 카카오 로그인 화면 주소 (forceLogin = prompt=login 여부를 확인) */
+  const kakaoAuthorizeUrl = vi.fn((_state: string, _opts?: { forceLogin?: boolean }) => 'https://kauth.kakao.com/oauth/authorize');
 
   beforeAll(async () => {
     process.env.SIGN_IN_RATE_LIMIT = '1000'; // 로그인을 여러 번 하므로 횟수 제한을 풂
@@ -43,7 +45,7 @@ describe('인증 (e2e)', () => {
           if (code !== 'good-code') throw new UnauthorizedException();
           return profile;
         },
-        authorizeUrl: () => 'https://kauth.kakao.com/oauth/authorize',
+        authorizeUrl: kakaoAuthorizeUrl,
         unlink: kakaoUnlink,
       })
       .compile();
@@ -153,6 +155,8 @@ describe('인증 (e2e)', () => {
 
     const out = await http().post('/api/auth/logout').set('Cookie', `refresh_token=${ra}`).expect(204);
     expect((out.headers['set-cookie'] as unknown as string[]).join('\n')).toMatch(/access_token=;/);
+    // 이 브라우저의 다음 카카오 로그인은 카카오 인증을 다시 거치게 표시
+    expect(cookie(out, KAKAO_REAUTH_COOKIE)).toBe('1');
     await http().post('/api/auth/refresh').set('Cookie', `refresh_token=${ra}`).expect(401);
     await http().post('/api/auth/refresh').set('Cookie', `refresh_token=${rb}`).expect(204);
   });
@@ -196,6 +200,7 @@ describe('인증 (e2e)', () => {
       expect(kakaoUnlink).not.toHaveBeenCalled();
       const res = await http().delete('/api/me').set('Cookie', `access_token=${access}`).send({ confirm: '삭제' }).expect(204);
       expect((res.headers['set-cookie'] as unknown as string[]).join('\n')).toMatch(/access_token=;/);
+      expect(cookie(res, KAKAO_REAUTH_COOKIE)).toBe('1');
 
       // 15분짜리 access 토큰이 남아 있어도 바로 막힘, refresh도 폐기됨
       await http().get('/api/me').set('Cookie', `access_token=${access}`).expect(401);
@@ -231,6 +236,12 @@ describe('인증 (e2e)', () => {
       const same = await http().get('/auth/kakao').set('Host', callbackHost()).expect(302);
       expect(same.headers.location).toMatch(/^https:\/\/kauth\.kakao\.com\//);
       expect(cookie(same, KAKAO_STATE_COOKIE)).toBeDefined();
+      expect(kakaoAuthorizeUrl).toHaveBeenLastCalledWith(expect.any(String), { forceLogin: false });
+    });
+
+    it('로그아웃·탈퇴한 브라우저(kakao_reauth 쿠키)면 GET /auth/kakao가 카카오 로그인 화면을 다시 띄우게 요청', async () => {
+      await http().get('/auth/kakao').set('Host', callbackHost()).set('Cookie', `${KAKAO_REAUTH_COOKIE}=1`).expect(302);
+      expect(kakaoAuthorizeUrl).toHaveBeenLastCalledWith(expect.any(String), { forceLogin: true });
     });
 
     it('버튼을 누를 때 받은 state로 콜백하면 로그인 후 /api/me 로, 쿠키 없거나 다르면 "만료" 401', async () => {
@@ -246,6 +257,7 @@ describe('인증 (e2e)', () => {
       const access = cookie(ok, 'access_token')!;
       expect(access).toBeTruthy();
       expect(cookie(ok, KAKAO_STATE_COOKIE)).toBeUndefined(); // 한 번 쓰면 지워짐
+      expect((ok.headers['set-cookie'] as unknown as string[]).join('\n')).toMatch(new RegExp(`${KAKAO_REAUTH_COOKIE}=;`)); // 로그인했으니 다시 인증 표시도 지움
 
       // 성공 직후 같은 콜백이 또 열림(새로고침·중복 요청): state 쿠키는 없지만 로그인돼 있으니 "만료" 대신 /api/me
       const again = await http().get('/auth/kakao/callback').query({ code: 'good-code', state }).set('Cookie', `access_token=${access}`).expect(303);

@@ -1,4 +1,5 @@
-import { durationMs, readCookie } from './auth-cookies.js';
+import type { Response } from 'express';
+import { clearKakaoReauth, durationMs, markKakaoReauth, readCookie } from './auth-cookies.js';
 
 describe('auth-cookies', () => {
   it('durationMs: 15m, 14d 를 밀리초로', () => {
@@ -14,5 +15,15 @@ describe('auth-cookies', () => {
     expect(readCookie(header, 'missing')).toBeUndefined();
     expect(readCookie(undefined, 'access_token')).toBeUndefined();
     expect(readCookie('access_token=%E0%A4%A', 'access_token')).toBeUndefined();
+  });
+
+  it('markKakaoReauth / clearKakaoReauth: /auth/kakao 경로의 HttpOnly 쿠키를 심고 지움', () => {
+    const res = { cookie: vi.fn(), clearCookie: vi.fn() };
+    markKakaoReauth(res as unknown as Response, true);
+    expect(res.cookie).toHaveBeenCalledWith('kakao_reauth', '1', expect.objectContaining({ httpOnly: true, secure: true, path: '/auth/kakao' }));
+    expect(res.cookie.mock.calls[0][2].maxAge).toBeGreaterThan(30 * 24 * 60 * 60 * 1000);
+
+    clearKakaoReauth(res as unknown as Response, true);
+    expect(res.clearCookie).toHaveBeenCalledWith('kakao_reauth', expect.objectContaining({ path: '/auth/kakao' }));
   });
 });
