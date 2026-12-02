@@ -6,6 +6,7 @@ import {
   HttpStatus,
   Injectable,
   Logger,
+  NotFoundException,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -21,6 +22,7 @@ import { UserProfile } from '../database/schema/entities/service/user-profile.en
 import type { LoginMethod } from '../database/schema/enums.js';
 import type { EmailCodeVerifyInput, LoginInput, SignupInput } from './auth.schemas.js';
 import { emailCodeMail } from './email-code.mail.js';
+import { kakaoSignupPlan } from './kakao-link.js';
 import { KakaoClient, type KakaoProfile } from './kakao.client.js';
 
 const DEFAULT_NICKNAME = '식물 집사';
@@ -46,6 +48,11 @@ function sameHash(a: string, b: string): boolean {
 /** PostgreSQL unique_violation */
 function isDuplicateKey(err: unknown): boolean {
   return err instanceof QueryFailedError && (err.driverError as { code?: string } | undefined)?.code === '23505';
+}
+
+/** 이메일 비교용 (가입 입력값도 trim + 소문자로 저장함) */
+function normalizeEmail(email: string | null | undefined): string | null {
+  return email?.trim().toLowerCase() || null;
 }
 
 function nicknameOf(nickname: string | null | undefined): string {
@@ -243,6 +250,9 @@ export class AuthService {
     const users = this.db.getRepository(User);
     const existing = await users.findOne({ where: { email } });
     if (existing) return existing;
+    // 같은 이메일로 카카오 가입한 계정이 있으면 새로 만들지 않고 그 계정으로 (코드 인증으로 본인 확인)
+    const kakaoAccount = await this.adoptKakaoAccountEmail(email);
+    if (kakaoAccount) return kakaoAccount;
     try {
       return await this.db.transaction((em) => createUserWithProfile(em, { email, emailVerified: false }, null));
     } catch (err) {
@@ -276,29 +286,139 @@ export class AuthService {
     });
   }
 
+  /**
+   * 카카오 로그인 계정 찾기·만들기.
+   * - 이미 연결된 카카오면 그 계정. 계정 이메일이 비어 있으면 카카오 이메일로 채움 (이메일 코드 로그인도 같은 계정이 되게)
+   * - 처음 보는 카카오면 kakaoSignupPlan대로: 같은 인증 이메일 계정에 연결하거나, 새로 만듦
+   */
   private async findOrCreateKakaoUser(profile: KakaoProfile): Promise<User> {
+    const kakaoEmail = normalizeEmail(profile.email);
     const existing = await this.findByKakaoId(profile.id);
-    if (existing) return existing;
+    if (existing) {
+      await this.fillEmailFromKakao(existing, kakaoEmail);
+      return existing;
+    }
 
-    try {
-      return await this.db.transaction(async (em) => {
-        const user = await createUserWithProfile(em, { email: null }, profile.nickname);
-        await em.insert(OAuthAccount, {
-          userId: user.id,
-          provider: 'KAKAO',
-          providerUserId: profile.id,
-          providerEmail: profile.email,
-        });
-        return user;
-      });
-    } catch (err) {
-      // 같은 사람이 동시에 두 번 로그인 → 먼저 끝난 쪽이 만든 계정을 사용
-      if (isDuplicateKey(err)) {
+    // 동시에 같은 카카오로 두 번 들어오거나, 같은 이메일로 가입이 겹치면 UNIQUE 위반 → 한 번 더 시도
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.db.transaction((em) => this.createKakaoAccount(em, profile, kakaoEmail));
+      } catch (err) {
+        if (!isDuplicateKey(err)) throw err;
         const created = await this.findByKakaoId(profile.id);
         if (created) return created;
+        if (attempt >= 1) throw err;
       }
-      throw err;
     }
+  }
+
+  private async createKakaoAccount(em: EntityManager, profile: KakaoProfile, kakaoEmail: string | null): Promise<User> {
+    // 같은 이메일 계정을 잠가 두고 판단 (그사이 비밀번호 가입·코드 인증이 끼어들지 않게)
+    const byEmail = kakaoEmail
+      ? await em
+          .createQueryBuilder(User, 'u')
+          .addSelect('u.passwordHash')
+          .where('u.email = :email', { email: kakaoEmail })
+          .setLock('pessimistic_write')
+          .getOne()
+      : null;
+    const plan = kakaoSignupPlan(
+      kakaoEmail,
+      byEmail && {
+        emailVerified: byEmail.emailVerified,
+        hasPassword: byEmail.passwordHash != null,
+        hasKakao: await em.exists(OAuthAccount, { where: { userId: byEmail.id, provider: 'KAKAO' } }),
+      },
+    );
+
+    let user: User;
+    if (byEmail && (plan === 'link' || plan === 'claim')) {
+      const { passwordHash: _hash, ...rest } = byEmail;
+      user = rest as User;
+      if (plan === 'claim') {
+        // 카카오가 확인한 이메일이므로 인증 처리. 코드 로그인용으로 보냈던 코드는 무효화
+        await em.update(User, { id: user.id }, { emailVerified: true });
+        await em.delete(AuthToken, { userId: user.id, purpose: 'EMAIL_VERIFY' });
+        user.emailVerified = true;
+      }
+    } else {
+      const fields: Partial<User> = plan === 'new-with-email' ? { email: kakaoEmail, emailVerified: true } : { email: null };
+      user = await createUserWithProfile(em, fields, profile.nickname);
+    }
+    await em.insert(OAuthAccount, { userId: user.id, provider: 'KAKAO', providerUserId: profile.id, providerEmail: profile.email });
+    return user;
+  }
+
+  /** 이메일이 빈 카카오 계정에 카카오 이메일 채우기. 다른 계정이 이미 쓰는 이메일이면 그대로 둠 */
+  private async fillEmailFromKakao(user: User, kakaoEmail: string | null): Promise<void> {
+    if (user.email || !kakaoEmail) return;
+    try {
+      const result = await this.db
+        .createQueryBuilder()
+        .update(User)
+        .set({ email: kakaoEmail, emailVerified: true })
+        .where('user_id = :id AND email IS NULL', { id: user.id })
+        .execute();
+      if (result.affected === 1) {
+        user.email = kakaoEmail;
+        user.emailVerified = true;
+      }
+    } catch (err) {
+      if (!isDuplicateKey(err)) throw err;
+    }
+  }
+
+  /**
+   * 이메일 코드 로그인을 요청한 이메일이 (계정 이메일이 비어 있는) 기존 카카오 계정의 이메일이면 그 계정에 이메일을 채움.
+   * 이 기능 전에 카카오로 가입한 계정용. 채운 뒤에는 코드 인증으로 같은 계정에 로그인됨
+   */
+  private async adoptKakaoAccountEmail(email: string): Promise<User | null> {
+    const candidate = await this.db
+      .getRepository(User)
+      .createQueryBuilder('u')
+      .innerJoin(OAuthAccount, 'o', "o.userId = u.id AND o.provider = 'KAKAO'")
+      .where('u.email IS NULL')
+      .andWhere('LOWER(o.providerEmail) = :email', { email })
+      .orderBy('u.id', 'ASC')
+      .getOne();
+    if (!candidate) return null;
+    await this.fillEmailFromKakao(candidate, email);
+    return candidate.email === email ? candidate : null;
+  }
+
+  /**
+   * 로그인한 계정에 카카오 연결 (계정 화면의 "카카오 연결").
+   * 그 카카오가 이미 다른 계정에 연결돼 있거나, 이 계정에 다른 카카오가 연결돼 있으면 409
+   */
+  async linkKakao(userId: number, code: string): Promise<void> {
+    const profile = await this.kakao.profileFromCode(code);
+    const owner = await this.findByKakaoId(profile.id);
+    if (owner?.id === userId) return; // 이미 연결됨
+    if (owner) throw new ConflictException('이미 다른 g-log 계정에 연결된 카카오 계정입니다. 그 계정에서 연결을 해제한 뒤 다시 시도해 주세요.');
+
+    const user = await this.findActiveUser(userId);
+    if (!user) throw new UnauthorizedException('다시 로그인해 주세요.');
+    try {
+      await this.db.getRepository(OAuthAccount).insert({ userId, provider: 'KAKAO', providerUserId: profile.id, providerEmail: profile.email });
+    } catch (err) {
+      if (!isDuplicateKey(err)) throw err;
+      // (사용자, KAKAO) UNIQUE → 이 계정엔 이미 다른 카카오가 있음. 또는 같은 카카오를 동시에 다른 계정에 연결
+      throw new ConflictException('이미 카카오 계정이 연결되어 있습니다. 연결을 해제한 뒤 다시 시도해 주세요.');
+    }
+    await this.fillEmailFromKakao(user, normalizeEmail(profile.email));
+  }
+
+  /**
+   * 카카오 연결 해제 (계정 화면의 "카카오 연결 해제").
+   * 이메일이 없는 계정은 해제하면 로그인할 방법이 없으므로 409. 이메일이 있으면 이메일 코드 로그인으로 들어올 수 있음
+   */
+  async unlinkKakao(userId: number): Promise<void> {
+    const user = await this.db.getRepository(User).findOne({ where: { id: userId } });
+    if (!user?.email) {
+      throw new ConflictException('이메일이 없는 계정은 카카오 연결을 해제하면 로그인할 수 없습니다. 이메일 로그인을 먼저 설정해 주세요.');
+    }
+    const result = await this.db.getRepository(OAuthAccount).delete({ userId, provider: 'KAKAO' });
+    if (!result.affected) throw new NotFoundException('연결된 카카오 계정이 없습니다.');
   }
 
   /** (KAKAO, 회원번호)로 계정 찾기. 연결은 있는데 회원이 탈퇴(소프트 삭제)했다면 연결을 지우고 새로 가입시킴 */

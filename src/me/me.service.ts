@@ -90,6 +90,9 @@ export class MeService {
       role: ROLE_LABELS[user.role],
       email: user.email ?? kakao?.providerEmail ?? null,
       connectedAt: kakao ? koreanMonthDay(kakao.linkedAt) : null,
+      kakaoLinked: kakao !== null,
+      // 계정 이메일이 있으면 코드 로그인 가능 (카카오 이메일 providerEmail만 있는 경우는 아님)
+      emailLogin: user.email !== null,
       kakaoConsent: profile?.kakaoConsent ?? false,
       potCount,
       sensorOnline,
