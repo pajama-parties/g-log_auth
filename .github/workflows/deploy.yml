@@ -1,0 +1,69 @@
+# 배포: main에 push(= PR을 merge)되면 서버의 self-hosted runner(deploy/runner)가 운영 서버의 auth를 다시 배포한다.
+# auth 이미지는 서비스 스택(g-log_service/docker-compose.yml의 migrate·auth)이 서버의 이 저장소 폴더에서 빌드한다.
+# 그래서 서버의 auth 폴더를 이 커밋으로 바꾼 뒤 서비스 스택을 다시 올린다. 서비스 저장소의 배포도 같은 폴더를 auth main으로 맞춘다.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  SERVICE_DIR: /home/sunbak/g-log/g-log_service
+
+jobs:
+  deploy:
+    name: 운영 서버 배포
+    runs-on: [self-hosted, glog-auth]
+    timeout-minutes: 60
+    steps:
+      - name: main에서 실행했는지 확인
+        # 'Run workflow'를 main이 아닌 브랜치로 누르면 그 브랜치가 배포되므로 막음
+        run: |
+          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
+            echo "::error::main에서만 배포합니다. (실행한 브랜치: ${{ github.ref }})"
+            exit 1
+          fi
+
+      - name: auth 작업 사본 갱신
+        # 서비스 .env에 AUTH_DIR이 있으면 그 경로, 없으면 서비스 폴더 옆의 g-log_auth
+        # 서버 폴더에 커밋하지 않은 수정이 있으면 checkout이 실패해서 빌드 전에 멈춤 (수정을 덮어쓰지 않음)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config --global --add safe.directory '*'
+          cd "$SERVICE_DIR"
+          auth_dir=$(sed -n 's/^AUTH_DIR=//p' .env 2>/dev/null | tail -1)
+          auth_dir=$(realpath "${auth_dir:-../g-log_auth}")
+          echo "AUTH_DIR_ABS=$auth_dir" >> "$GITHUB_ENV"
+          cd "$auth_dir"
+          url="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git fetch --quiet "$url" "+refs/heads/main:refs/remotes/github/main"
+          git checkout --quiet -B main "${{ github.sha }}"
+          git submodule sync --quiet
+          git submodule update --init --quiet
+          git log --oneline -1
+
+      - name: 서비스 스택 다시 올리기 (migrate·auth 다시 빌드)
+        run: |
+          cd "$SERVICE_DIR"
+          docker compose -f docker-compose.yml up -d --build --wait
+          docker compose -f docker-compose.yml ps
+          docker image prune -f
+
+      - name: 접속 확인
+        run: |
+          for path in /api/auth/docs-json /login /api/docs-json; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080$path")
+            echo "$path $code"
+            [ "$code" = "200" ] || exit 1
+          done
+
+      - name: 파일 소유자 복구
+        if: always()
+        run: |
+          if [ -n "$AUTH_DIR_ABS" ]; then chown -R 1000:1000 "$AUTH_DIR_ABS"; fi

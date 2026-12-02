@@ -1,0 +1,33 @@
+# 서버에서 실행하는 auth 저장소용 GitHub Actions self-hosted runner (main에 merge되면 .github/workflows/deploy.yml을 실행함)
+# 서비스 저장소의 runner(g-log_service/deploy/runner)는 저장소 단위로 등록되어 있어서 이 저장소의 작업을 받지 못하므로 따로 띄운다.
+#
+# 처음 한 번만 등록 토큰이 필요하다 (1시간 동안 유효).
+#   개발 PC: gh api -X POST repos/pajama-parties/g-log_auth/actions/runners/registration-token --jq .token
+#   서버:    cd ~/g-log/g-log_auth/deploy/runner && RUNNER_TOKEN=<토큰> docker compose up -d
+# 등록 정보는 runner-config 볼륨에 남으므로, 이후 재시작할 때는 토큰 없이 docker compose up -d만 실행하면 된다.
+name: glog-auth-runner
+
+services:
+  runner:
+    image: myoung34/github-runner:2.338.2-ubuntu-jammy
+    restart: unless-stopped
+    # 배포 후 확인할 때 http://127.0.0.1:8080 (서비스 WEB)에 바로 접속하려고 호스트 네트워크를 씀
+    network_mode: host
+    environment:
+      REPO_URL: https://github.com/pajama-parties/g-log_auth
+      RUNNER_TOKEN: ${RUNNER_TOKEN:-}
+      RUNNER_NAME: glog-auth
+      LABELS: glog-auth
+      RUNNER_SCOPE: repo
+      RUNNER_WORKDIR: /tmp/runner/work
+      CONFIGURED_ACTIONS_RUNNER_FILES_DIR: /runner/data
+      DISABLE_AUTOMATIC_DEREGISTRATION: 'true'
+    volumes:
+      # 호스트 docker로 서비스 스택을 빌드·실행함
+      - /var/run/docker.sock:/var/run/docker.sock
+      # 배포 대상 폴더. 같은 경로로 연결해서 서비스 compose의 상대 경로(../g-log_auth)가 그대로 동작하게 함
+      - /home/sunbak/g-log:/home/sunbak/g-log
+      - runner-config:/runner/data
+
+volumes:
+  runner-config:
