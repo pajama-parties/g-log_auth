@@ -31,6 +31,8 @@ describe('인증 (e2e)', () => {
   let db: DataSource;
   const kakaoId = `test-${randomUUID()}`;
   let profile: KakaoProfile = { id: kakaoId, nickname: '테스트 집사', email: null, profileImageUrl: null };
+  /** 카카오 앱 연결 끊기 (탈퇴 때 부름) */
+  const kakaoUnlink = vi.fn(async (_kakaoUserId: string) => true);
 
   beforeAll(async () => {
     process.env.SIGN_IN_RATE_LIMIT = '1000'; // 로그인을 여러 번 하므로 횟수 제한을 풂
@@ -42,6 +44,7 @@ describe('인증 (e2e)', () => {
           return profile;
         },
         authorizeUrl: () => 'https://kauth.kakao.com/oauth/authorize',
+        unlink: kakaoUnlink,
       })
       .compile();
     app = moduleRef.createNestApplication();
@@ -190,6 +193,7 @@ describe('인증 (e2e)', () => {
       const { userId, access, refresh } = await login();
 
       await http().delete('/api/me').set('Cookie', `access_token=${access}`).send({ confirm: '네' }).expect(400);
+      expect(kakaoUnlink).not.toHaveBeenCalled();
       const res = await http().delete('/api/me').set('Cookie', `access_token=${access}`).send({ confirm: '삭제' }).expect(204);
       expect((res.headers['set-cookie'] as unknown as string[]).join('\n')).toMatch(/access_token=;/);
 
@@ -202,6 +206,8 @@ describe('인증 (e2e)', () => {
       expect(withdrawn?.deletedAt).not.toBeNull();
       const profileRow = await db.getRepository(UserProfile).findOneByOrFail({ userId });
       expect(profileRow).toMatchObject({ nickname: '탈퇴한 사용자', kakaoConsent: false });
+      // 카카오 쪽 앱 연결도 끊어서, 다시 로그인하면 카카오 동의 화면부터 거침
+      expect(kakaoUnlink).toHaveBeenCalledWith(kakaoId);
 
       const again = await login();
       expect(again.userId).not.toBe(userId);

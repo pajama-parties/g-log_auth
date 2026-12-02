@@ -12,7 +12,6 @@ import { DevAuthController } from './dev-auth.controller.js';
 import { AuthService } from './auth.service.js';
 import { JwtCookieAuth, JwtHeaderAuth } from './jwt-auth.providers.js';
 import { KakaoLinkController } from './kakao-link.controller.js';
-import { KakaoClient } from './kakao.client.js';
 import { TypeOrmRefreshTokenStore } from './typeorm-refresh-token.store.js';
 
 // @CurrentUser(), AuthenticationContext 에서 쓰는 사용자 타입
@@ -50,7 +49,6 @@ declare module '@nestjs/authentication' {
   controllers: [AuthController, DevAuthController, KakaoLinkController],
   providers: [
     AuthService,
-    KakaoClient,
     TypeOrmRefreshTokenStore,
     JwtCookieAuth,
     JwtHeaderAuth,

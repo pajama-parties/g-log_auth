@@ -422,15 +422,19 @@ export class AuthService {
 
   /**
    * 카카오 연결 해제 (계정 화면의 "카카오 연결 해제").
-   * 이메일이 없는 계정은 해제하면 로그인할 방법이 없으므로 409. 이메일이 있으면 이메일 코드 로그인으로 들어올 수 있음
+   * 이메일이 없는 계정은 해제하면 로그인할 방법이 없으므로 409. 이메일이 있으면 이메일 코드 로그인으로 들어올 수 있음.
+   * DB에서 지운 뒤 카카오 쪽 앱 연결도 끊음 (다시 연결할 때 동의 화면부터 거치게). 카카오 요청이 실패해도 해제는 그대로 끝남
    */
   async unlinkKakao(userId: number): Promise<void> {
     const user = await this.db.getRepository(User).findOne({ where: { id: userId } });
     if (!user?.email) {
       throw new ConflictException('이메일이 없는 계정은 카카오 연결을 해제하면 로그인할 수 없습니다. 이메일 로그인을 먼저 설정해 주세요.');
     }
-    const result = await this.db.getRepository(OAuthAccount).delete({ userId, provider: 'KAKAO' });
+    const link = await this.db.getRepository(OAuthAccount).findOne({ where: { userId, provider: 'KAKAO' } });
+    if (!link) throw new NotFoundException('연결된 카카오 계정이 없습니다.');
+    const result = await this.db.getRepository(OAuthAccount).delete({ id: link.id });
     if (!result.affected) throw new NotFoundException('연결된 카카오 계정이 없습니다.');
+    await this.kakao.unlink(link.providerUserId);
   }
 
   /** (KAKAO, 회원번호)로 계정 찾기. 연결은 있는데 회원이 탈퇴(소프트 삭제)했다면 연결을 지우고 새로 가입시킴 */
