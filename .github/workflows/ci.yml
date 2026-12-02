@@ -1,0 +1,38 @@
+# CI: main으로 가는 PR마다 검사한다. GitHub 호스팅 실행 환경(ubuntu-latest)에서 돈다.
+# e2e 테스트(test:e2e)는 Postgres가 있어야 해서 여기서는 돌리지 않는다.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  auth:
+    name: auth 서버 (lint·test·build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  docker:
+    name: 도커 이미지 빌드
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - run: docker build -t glog-auth:ci .
