@@ -100,6 +100,25 @@ describe('인증 (e2e)', () => {
     expect(me.body[0].name).toBe('테스트 집사');
   });
 
+  it('닉네임 동의 없이 가입해 기본 닉네임인 계정은, 다음 로그인 때 카카오 닉네임으로 채움', async () => {
+    const { userId } = await login();
+    const profiles = db.getRepository(UserProfile);
+    await profiles.update({ userId }, { nickname: '식물 집사' });
+    const saved = profile;
+    try {
+      profile = { ...saved, nickname: null }; // 여전히 동의 안 함 → 그대로
+      await login();
+      expect((await profiles.findOneByOrFail({ userId })).nickname).toBe('식물 집사');
+
+      profile = { ...saved, nickname: '김집사' }; // 동의함 → 채움
+      await login();
+      expect((await profiles.findOneByOrFail({ userId })).nickname).toBe('김집사');
+    } finally {
+      profile = saved;
+      await profiles.update({ userId }, { nickname: '테스트 집사' });
+    }
+  });
+
   it('access 토큰: 쿠키와 Bearer 헤더 둘 다 됨', async () => {
     const login = await http().post('/api/auth/kakao').send({ code: 'good-code' }).expect(200);
     const access = cookie(login, 'access_token')!;
