@@ -10,7 +10,7 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import type { Response } from 'express';
-import { clearAuthCookies } from '../auth/auth-cookies.js';
+import { clearAuthCookies, markKakaoReauth } from '../auth/auth-cookies.js';
 import { ACCESS_COOKIE, AUTH_CONFIG } from '../auth/auth.constants.js';
 import { openApiArray } from '../common/openapi.js';
 import type { AuthConfig } from '../config/auth.config.js';
@@ -56,5 +56,7 @@ export class MeController {
   ) {
     await this.me.withdraw(user);
     clearAuthCookies(res, this.config.secureCookies);
+    // 다시 카카오로 가입하려 하면 카카오 인증부터 거침 (동의 화면은 MeService가 카카오 앱 연결을 끊어서 다시 나옴)
+    markKakaoReauth(res, this.config.secureCookies);
   }
 }

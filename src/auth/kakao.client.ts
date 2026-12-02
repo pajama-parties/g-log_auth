@@ -35,8 +35,11 @@ export class KakaoClient {
 
   constructor(@Inject(AUTH_CONFIG) private readonly config: AuthConfig) {}
 
-  /** 카카오 로그인 화면 주소 (개발용 GET /auth/kakao 에서 사용) */
-  authorizeUrl(state: string): string {
+  /**
+   * 카카오 로그인 화면 주소 (GET /auth/kakao 에서 사용).
+   * forceLogin: 이번 요청만 prompt=login (로그아웃·탈퇴한 브라우저). KAKAO_FORCE_LOGIN이 켜져 있으면 항상
+   */
+  authorizeUrl(state: string, opts: { forceLogin?: boolean } = {}): string {
     const url = new URL('https://kauth.kakao.com/oauth/authorize');
     const params = new URLSearchParams({
       response_type: 'code',
@@ -46,8 +49,8 @@ export class KakaoClient {
       // 동의하지 않았던 항목이 있으면 카카오가 추가 동의 화면을 띄움
       scope: this.config.kakao.scope,
     });
-    // 개발용: 카카오 로그인 세션이 남아 있어도 로그인 화면을 다시 띄워 인증 과정을 반복 테스트
-    if (this.config.kakao.forceLogin) params.set('prompt', 'login');
+    // 카카오 로그인 세션이 남아 있어도 카카오 로그인 화면을 다시 띄움 (인증을 다시 거침)
+    if (this.config.kakao.forceLogin || opts.forceLogin) params.set('prompt', 'login');
     url.search = params.toString();
     return url.toString();
   }
