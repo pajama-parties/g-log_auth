@@ -103,6 +103,40 @@ export class KakaoClient {
     };
   }
 
+  /**
+   * 카카오 쪽 앱 연결 끊기 (Admin 키로 회원번호 지정). 끊으면 카카오가 이 앱에 대한 동의를 잊으므로,
+   * 다음 카카오 로그인 때 동의 화면부터 다시 거침.
+   * 탈퇴·연결 해제는 우리 DB 기준으로 이미 끝난 뒤에 부르므로 실패해도 예외를 던지지 않고 로그만 남김.
+   * @returns 카카오 연결이 끊긴 상태가 됐으면 true (이미 끊겨 있던 경우 포함)
+   */
+  async unlink(kakaoUserId: string): Promise<boolean> {
+    const adminKey = this.config.kakao.adminKey;
+    if (!adminKey) {
+      this.logger.warn(`KAKAO_ADMIN_KEY가 없어 카카오 앱 연결을 끊지 못함 (회원번호 ${kakaoUserId}). 다시 로그인하면 동의 화면 없이 가입됩니다.`);
+      return false;
+    }
+    let res: Response;
+    try {
+      res = await this.request('https://kapi.kakao.com/v1/user/unlink', {
+        method: 'POST',
+        headers: {
+          Authorization: `KakaoAK ${adminKey}`,
+          'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8',
+        },
+        body: new URLSearchParams({ target_id_type: 'user_id', target_id: kakaoUserId }),
+      });
+    } catch {
+      return false; // request()가 이미 로그를 남김
+    }
+    if (res.ok) return true;
+
+    const error = (await res.json().catch(() => ({}))) as { code?: number; msg?: string };
+    // -101: 이 앱에 연결된 사용자가 아님 (카카오 계정 설정에서 사용자가 직접 끊었거나 이미 끊김)
+    if (error.code === -101) return true;
+    this.logger.warn(`카카오 앱 연결 끊기 실패 ${res.status} ${error.code ?? ''} ${error.msg ?? ''} (회원번호 ${kakaoUserId})`);
+    return false;
+  }
+
   private async request(url: string, init: RequestInit): Promise<Response> {
     try {
       return await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });

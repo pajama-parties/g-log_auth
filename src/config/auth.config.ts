@@ -16,6 +16,11 @@ export interface AuthConfig {
     forceLogin: boolean;
     /** 로그인할 때 요청할 동의항목 (쉼표 구분). 카카오 콘솔 > 동의항목에서 켜 둔 항목만 넣을 수 있음 */
     scope: string;
+    /**
+     * 카카오 Admin 키 (내 애플리케이션 > 앱 키 > Admin 키). 탈퇴·카카오 연결 해제 때 카카오 쪽 앱 연결도 끊는 데 씀.
+     * 없으면 우리 DB에서만 지우고 카카오 연결은 남음 (다시 로그인하면 동의 화면 없이 바로 가입됨)
+     */
+    adminKey?: string;
   };
   jwt: {
     /** HS256 키. 32바이트 이상 (짧으면 앱이 시작되지 않음) */
@@ -66,6 +71,7 @@ export function authConfig(get: EnvGetter): AuthConfig {
       javascriptKey: get('KAKAO_JAVASCRIPT_KEY') || undefined,
       forceLogin: flag(get, 'KAKAO_FORCE_LOGIN', !production),
       scope: (get('KAKAO_SCOPE') || DEFAULT_KAKAO_SCOPE).replace(/\s+/g, ''),
+      adminKey: get('KAKAO_ADMIN_KEY')?.trim() || undefined,
     },
     jwt: {
       accessSecret: required(get, 'JWT_ACCESS_SECRET'),

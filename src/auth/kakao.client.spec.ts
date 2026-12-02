@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { authConfig } from '../config/auth.config.js';
 import { KakaoClient } from './kakao.client.js';
 
@@ -39,5 +39,44 @@ describe('KakaoClient.authorizeUrl', () => {
     const url = new URL(clientFor('production').authorizeUrl('state-1'));
     expect(url.searchParams.has('prompt')).toBe(false);
     expect(url.searchParams.get('response_type')).toBe('code');
+  });
+});
+
+describe('KakaoClient.unlink', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function stubFetch(status: number, body: unknown) {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(body), { status }));
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  it('Admin 키로 회원번호를 지정해 카카오 앱 연결을 끊는다', async () => {
+    const fetchMock = stubFetch(200, { id: 12345 });
+    const ok = await clientFor('production', { KAKAO_ADMIN_KEY: 'admin-key' }).unlink('12345');
+    expect(ok).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://kapi.kakao.com/v1/user/unlink');
+    expect(init.method).toBe('POST');
+    expect((init.headers as Record<string, string>).Authorization).toBe('KakaoAK admin-key');
+    const body = init.body as URLSearchParams;
+    expect(body.get('target_id_type')).toBe('user_id');
+    expect(body.get('target_id')).toBe('12345');
+  });
+
+  it('KAKAO_ADMIN_KEY가 없으면 카카오에 요청하지 않고 false', async () => {
+    const fetchMock = stubFetch(200, {});
+    expect(await clientFor('production').unlink('12345')).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('이미 끊긴 사용자(-101)면 true, 그 밖의 실패나 연결 오류는 예외 없이 false', async () => {
+    const client = clientFor('production', { KAKAO_ADMIN_KEY: 'admin-key' });
+    stubFetch(400, { code: -101, msg: 'not registered user' });
+    expect(await client.unlink('1')).toBe(true);
+    stubFetch(401, { code: -401, msg: 'invalid admin key' });
+    expect(await client.unlink('1')).toBe(false);
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('fetch failed'); }));
+    expect(await client.unlink('1')).toBe(false);
   });
 });

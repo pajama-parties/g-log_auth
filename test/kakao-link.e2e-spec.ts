@@ -35,6 +35,8 @@ describe('카카오 ↔ 이메일 계정 연결 (e2e)', () => {
   /** 인가 코드 → 가짜 카카오 프로필 */
   const kakaoProfiles = new Map<string, KakaoProfile>();
   const kakaoIds: string[] = [];
+  /** 카카오 앱 연결 끊기 (연결 해제 때 부름) */
+  const kakaoUnlink = vi.fn(async (_kakaoUserId: string) => true);
   const emails: string[] = [];
 
   const newEmail = (name: string) => {
@@ -61,6 +63,7 @@ describe('카카오 ↔ 이메일 계정 연결 (e2e)', () => {
           return profile;
         },
         authorizeUrl: () => 'https://kauth.kakao.com/oauth/authorize',
+        unlink: kakaoUnlink,
       })
       .overrideProvider(MailTransport)
       .useValue(mailbox)
@@ -207,7 +210,9 @@ describe('카카오 ↔ 이메일 계정 연결 (e2e)', () => {
       await linkFlow(me.access, kakaoAccount('b3', null), 303);
 
       await http().delete('/api/me/kakao').set('Cookie', `access_token=${me.access}`).expect(204);
+      expect(kakaoUnlink).toHaveBeenCalledWith(`link-${tag}-b3`);
       await http().delete('/api/me/kakao').set('Cookie', `access_token=${me.access}`).expect(404);
+      expect(kakaoUnlink).toHaveBeenCalledTimes(1); // 연결이 없으면 카카오에 요청하지 않음
       const after = await http().get('/api/me').set('Cookie', `access_token=${me.access}`).expect(200);
       expect(after.body[0]).toMatchObject({ kakaoLinked: false, emailLogin: true });
       expect((await emailCodeLogin(email)).userId).toBe(me.userId);

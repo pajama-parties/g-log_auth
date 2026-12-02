@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { TokenService } from '@nestjs/authentication';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, IsNull, MoreThan, Not } from 'typeorm';
+import { KakaoClient } from '../auth/kakao.client.js';
 import { OAuthAccount } from '../database/schema/entities/auth/oauth-account.entity.js';
 import { User } from '../database/schema/entities/auth/user.entity.js';
 import { Device } from '../database/schema/entities/service/device.entity.js';
@@ -30,6 +31,7 @@ export class MeService {
   constructor(
     @InjectDataSource() private readonly db: DataSource,
     private readonly tokens: TokenService,
+    private readonly kakao: KakaoClient,
   ) {}
 
   /** 닉네임·카카오톡 메시지 동의 변경 */
@@ -51,8 +53,10 @@ export class MeService {
    * auth: 계정을 WITHDRAWN + 소프트 삭제, 이메일·비밀번호 비움, 카카오 연결 삭제(다시 로그인하면 새 계정).
    * service: 프로필 익명화(글·댓글은 '탈퇴한 사용자'로 남음), 화분·알림 소프트 삭제, 센서는 연결 해제(다른 사람이 다시 등록 가능).
    * refresh 토큰 폐기는 커밋한 뒤에 함 (TokenService가 자기 연결로 저장소를 씀).
+   * 카카오 계정이 연결돼 있었으면 커밋한 뒤 카카오 쪽 앱 연결도 끊음 (다시 가입할 때 동의 화면부터 거치게). 실패해도 탈퇴는 그대로 끝남.
    */
   async withdraw(user: User): Promise<void> {
+    const kakaoLink = await this.db.getRepository(OAuthAccount).findOne({ where: { userId: user.id, provider: 'KAKAO' } });
     await this.db.transaction(async (em) => {
       await em.update(User, { id: user.id }, { status: 'WITHDRAWN', email: null, passwordHash: null });
       await em.softDelete(User, { id: user.id });
@@ -71,6 +75,7 @@ export class MeService {
       await em.update(Device, { userId: user.id }, { userId: null, plantId: null });
     });
     await this.tokens.revokeAll(String(user.id));
+    if (kakaoLink) await this.kakao.unlink(kakaoLink.providerUserId);
   }
 
   async getMe(user: User): Promise<MeResponse> {
