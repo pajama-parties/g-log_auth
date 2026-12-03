@@ -18,10 +18,10 @@ import { OAuthAccount } from '../src/database/schema/entities/auth/oauth-account
 import { User } from '../src/database/schema/entities/auth/user.entity.js';
 import { UserProfile } from '../src/database/schema/entities/service/user-profile.entity.js';
 
-/** set-cookie 헤더에서 이름=값 꺼내기 */
+/** set-cookie 헤더에서 이름=값 꺼내기. 같은 이름이 여러 줄이면 마지막 줄 (예전 경로 쿠키를 지우는 줄이 먼저 옴) */
 function cookie(res: request.Response, name: string): string | undefined {
   const raw = res.headers['set-cookie'] as unknown as string[] | undefined;
-  const line = raw?.find((c) => c.startsWith(`${name}=`));
+  const line = raw?.findLast((c) => c.startsWith(`${name}=`));
   const value = line?.split(';')[0].slice(name.length + 1);
   return value ? value : undefined;
 }

@@ -41,21 +41,46 @@ function base(secure: boolean): CookieOptions {
   return { httpOnly: true, sameSite: 'lax', secure };
 }
 
-export function setAuthCookies(res: Response, tokens: TokenPair, opts: { secure: boolean; refreshTtlMs: number }) {
-  res.cookie(ACCESS_COOKIE, tokens.accessToken, { ...base(opts.secure), path: '/', maxAge: tokens.expiresIn * 1000 });
+/**
+ * 로그인 쿠키를 심는 범위.
+ * domain이 있으면 그 도메인과 모든 하위 도메인(서비스·어드민·센서 실시간 보기)이 같은 쿠키를 받는다 (통합 로그인).
+ * 없으면 요청한 호스트에만 심는다.
+ */
+export interface AuthCookieScope {
+  secure: boolean;
+  domain?: string;
+}
+
+export function setAuthCookies(res: Response, tokens: TokenPair, opts: AuthCookieScope & { refreshTtlMs: number }) {
+  // 새 쿠키와 이름이 같은 다른 범위의 쿠키(예전 /api/auth 경로, 도메인을 쓰기 전 이 호스트에만 심긴 쿠키)를 먼저 지운다.
+  // 남아 있으면 같은 이름이 두 개 실려서 이미 쓴 토큰이 먼저 읽힐 수 있다.
+  // 지우는 줄을 새 쿠키보다 앞에 둔다: 서비스 WEB(PHP)이 Set-Cookie를 순서대로 읽고 마지막 값을 쓰기 때문
+  clearLegacyRefresh(res, opts.secure);
+  if (opts.domain) clearHostCookies(res, opts.secure);
+  const domain = opts.domain ? { domain: opts.domain } : {};
+  res.cookie(ACCESS_COOKIE, tokens.accessToken, { ...base(opts.secure), ...domain, path: '/', maxAge: tokens.expiresIn * 1000 });
   res.cookie(REFRESH_COOKIE, tokens.refreshToken, {
     ...base(opts.secure),
+    ...domain,
     path: REFRESH_COOKIE_PATH,
     maxAge: opts.refreshTtlMs,
   });
-  // 경로가 달라 새 쿠키와 별개. 새 쿠키 뒤에 둬서 Set-Cookie 첫 refresh_token 줄은 항상 새 값
-  clearLegacyRefresh(res, opts.secure);
 }
 
-export function clearAuthCookies(res: Response, secure: boolean) {
+/** 로그아웃: 도메인 쿠키와 이 호스트에만 심긴 쿠키, 예전 경로의 refresh 쿠키를 모두 지운다 (어느 주소에서 로그아웃해도 모든 주소가 로그아웃됨) */
+export function clearAuthCookies(res: Response, scope: AuthCookieScope) {
+  clearHostCookies(res, scope.secure);
+  if (scope.domain) {
+    res.clearCookie(ACCESS_COOKIE, { ...base(scope.secure), domain: scope.domain, path: '/' });
+    res.clearCookie(REFRESH_COOKIE, { ...base(scope.secure), domain: scope.domain, path: REFRESH_COOKIE_PATH });
+  }
+  clearLegacyRefresh(res, scope.secure);
+}
+
+/** 이 호스트에만 심긴 로그인 쿠키 삭제 */
+function clearHostCookies(res: Response, secure: boolean) {
   res.clearCookie(ACCESS_COOKIE, { ...base(secure), path: '/' });
   res.clearCookie(REFRESH_COOKIE, { ...base(secure), path: REFRESH_COOKIE_PATH });
-  clearLegacyRefresh(res, secure);
 }
 
 /** 예전 경로(/api/auth)에 남은 refresh 쿠키 삭제 */

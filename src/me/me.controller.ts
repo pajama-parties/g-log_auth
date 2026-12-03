@@ -55,7 +55,7 @@ export class MeController {
     @Res({ passthrough: true }) res: Response,
   ) {
     await this.me.withdraw(user);
-    clearAuthCookies(res, this.config.secureCookies);
+    clearAuthCookies(res, { secure: this.config.secureCookies, domain: this.config.cookieDomain });
     // 다시 카카오로 가입하려 하면 카카오 인증부터 거침 (동의 화면은 MeService가 카카오 앱 연결을 끊어서 다시 나옴)
     markKakaoReauth(res, this.config.secureCookies);
   }

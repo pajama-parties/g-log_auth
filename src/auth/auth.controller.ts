@@ -35,7 +35,7 @@ import type { AuthConfig } from '../config/auth.config.js';
 import type { User } from '../database/schema/entities/auth/user.entity.js';
 import { meResponseSchema, type MeResponse } from '../me/me.schemas.js';
 import { MeService } from '../me/me.service.js';
-import { clearAuthCookies, clearKakaoReauth, durationMs, readCookie, setAuthCookies } from './auth-cookies.js';
+import { type AuthCookieScope, clearAuthCookies, clearKakaoReauth, durationMs, readCookie, setAuthCookies } from './auth-cookies.js';
 import { ACCESS_COOKIE, AUTH_CONFIG, KAKAO_LINK_COOKIE, KAKAO_REAUTH_COOKIE, KAKAO_STATE_COOKIE, REFRESH_COOKIE } from './auth.constants.js';
 import {
   emailCodeRequestSchema,
@@ -75,6 +75,7 @@ function sameString(a: string, b: string): boolean {
 @Controller('auth')
 export class AuthController {
   private readonly refreshTtlMs: number;
+  private readonly cookieScope: AuthCookieScope;
 
   constructor(
     private readonly auth: AuthService,
@@ -84,6 +85,7 @@ export class AuthController {
     @Inject(AUTH_CONFIG) private readonly config: AuthConfig,
   ) {
     this.refreshTtlMs = durationMs(config.jwt.refreshTtl);
+    this.cookieScope = { secure: config.secureCookies, domain: config.cookieDomain };
   }
 
   @Post('signup')
@@ -188,15 +190,15 @@ export class AuthController {
   async refresh(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const refreshToken = readCookie(req.headers.cookie, REFRESH_COOKIE);
     if (!refreshToken) {
-      clearAuthCookies(res, this.config.secureCookies);
+      clearAuthCookies(res, this.cookieScope);
       throw new UnauthorizedException('다시 로그인해 주세요.');
     }
     try {
       // 이미 쓴 토큰이 또 오면(탈취 의심) 그 로그인 전체를 끊음
       const pair = await this.tokens.refresh(refreshToken);
-      setAuthCookies(res, pair, { secure: this.config.secureCookies, refreshTtlMs: this.refreshTtlMs });
+      setAuthCookies(res, pair, { ...this.cookieScope, refreshTtlMs: this.refreshTtlMs });
     } catch (err) {
-      clearAuthCookies(res, this.config.secureCookies);
+      clearAuthCookies(res, this.cookieScope);
       throw err;
     }
   }
@@ -213,7 +215,7 @@ export class AuthController {
     const refreshToken = readCookie(req.headers.cookie, REFRESH_COOKIE);
     if (refreshToken) await this.tokens.revoke(refreshToken);
     // 카카오 인증을 다시 거치게 하는 표시는 탈퇴할 때만 (로그아웃 뒤에는 카카오 세션이 있으면 화면 없이 바로 로그인)
-    clearAuthCookies(res, this.config.secureCookies);
+    clearAuthCookies(res, this.cookieScope);
   }
 
   /** 브라우저로 열면 카카오 로그인 화면으로 */
@@ -323,6 +325,6 @@ export class AuthController {
 
   private async setTokens(user: User, method: string, res: Response) {
     const pair = await this.tokens.issue(String(user.id), { method });
-    setAuthCookies(res, pair, { secure: this.config.secureCookies, refreshTtlMs: this.refreshTtlMs });
+    setAuthCookies(res, pair, { ...this.cookieScope, refreshTtlMs: this.refreshTtlMs });
   }
 }

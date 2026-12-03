@@ -30,6 +30,21 @@ export interface AuthConfig {
   };
   /** 운영(HTTPS)에서만 쿠키에 Secure */
   secureCookies: boolean;
+  /**
+   * 로그인 쿠키(access_token, refresh_token)를 심을 도메인 (COOKIE_DOMAIN, 예: parjama-parties.online).
+   * 정하면 서비스·어드민·센서 실시간 보기가 한 번의 로그인을 함께 쓴다. 비우면 요청한 호스트에만 심음 (로컬 개발)
+   */
+  cookieDomain?: string;
+}
+
+/** COOKIE_DOMAIN: 앞의 점은 떼고, 점이 하나 이상 있는 도메인만 허용 */
+export function parseCookieDomain(value: string | undefined): string | undefined {
+  const domain = value?.trim().toLowerCase().replace(/^\./, '');
+  if (!domain) return undefined;
+  if (!/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain)) {
+    throw new Error(`환경 변수 COOKIE_DOMAIN="${value}" 형식이 잘못되었습니다. 예: parjama-parties.online`);
+  }
+  return domain;
 }
 
 /** 기본 동의항목: 닉네임(가입 이름). 이메일은 콘솔에서 켠 뒤 KAKAO_SCOPE=profile_nickname,account_email */
@@ -79,5 +94,6 @@ export function authConfig(get: EnvGetter): AuthConfig {
       refreshTtl: duration(get, 'JWT_REFRESH_EXPIRES_IN', '14d'),
     },
     secureCookies: production,
+    cookieDomain: parseCookieDomain(get('COOKIE_DOMAIN')),
   };
 }

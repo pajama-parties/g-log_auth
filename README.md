@@ -75,6 +75,8 @@ PostgreSQL DB 하나(`DB_NAME`)를 스키마 두 개로 나눠 쓰고, 연결은
 - 토큰은 **HttpOnly 쿠키**로 내려갑니다: `access_token`(15분, 모든 경로), `refresh_token`(14일, `/api/auth` 경로만).
   - 프런트는 `fetch(..., { credentials: 'include' })`만 쓰면 되고 토큰을 직접 다루지 않습니다.
   - API가 401이면 `POST /api/auth/refresh` 한 번 → 원래 요청 재시도 → 또 401이면 로그인 화면.
+  - `.env`에 `COOKIE_DOMAIN`(예: `parjama-parties.online`)을 정하면 두 쿠키를 그 도메인에 심습니다. 서비스, 어드민(`admin.`), 센서 실시간 보기(`device.`)가 한 번의 로그인을 함께 쓰고, 어느 주소에서 로그아웃해도 모든 주소가 로그아웃됩니다. 비워 두면 요청한 호스트에만 심습니다.
+  - `GET /api/me` 응답의 `admin`은 관리자 계정(`role` = `ADMIN`)인지를 나타냅니다. 서비스의 로그인 화면은 이 값으로 로그인 뒤 어드민으로 보낼지 정합니다.
 - Postman 등에서는 `Authorization: Bearer <access_token>` 헤더도 됩니다.
 - refresh 토큰은 한 번 쓰면 새 것으로 바뀝니다. 이미 쓴 토큰이 다시 오면(탈취 의심) 그 로그인 전체가 끊깁니다.
 - refresh 토큰은 `auth.refresh_tokens`에 SHA-256 해시로만 저장합니다.

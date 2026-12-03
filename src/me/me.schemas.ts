@@ -5,6 +5,7 @@ import { nickname } from '../auth/auth.schemas.js';
 export const meResponseSchema = z.object({
   name: z.string().meta({ example: '김지은' }),
   role: z.string().meta({ example: '식물 집사' }),
+  admin: z.boolean().meta({ description: '관리자 계정인지 (role = ADMIN). 통합 로그인 화면이 로그인 뒤 어드민으로 보낼지 정할 때 씀' }),
   email: z.string().nullable(),
   connectedAt: z.string().nullable().meta({ description: '카카오 연결일 표시 문자열', example: '10월 30일' }),
   kakaoLinked: z.boolean().meta({ description: '카카오 계정이 연결돼 있는지 (계정 화면의 연결/연결 해제 버튼)' }),

@@ -93,6 +93,7 @@ export class MeService {
     return {
       name: profile?.nickname ?? ROLE_LABELS.USER,
       role: ROLE_LABELS[user.role],
+      admin: user.role === 'ADMIN',
       email: user.email ?? kakao?.providerEmail ?? null,
       connectedAt: kakao ? koreanMonthDay(kakao.linkedAt) : null,
       kakaoLinked: kakao !== null,
