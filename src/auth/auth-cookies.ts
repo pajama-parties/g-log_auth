@@ -53,7 +53,7 @@ export function clearAuthCookies(res: Response, secure: boolean) {
 const KAKAO_REAUTH_TTL_MS = 365 * UNIT_MS.d;
 
 /**
- * 로그아웃·탈퇴할 때: 이 브라우저의 다음 카카오 로그인은 카카오 인증(로그인 화면)을 다시 거치게 표시.
+ * 탈퇴할 때 (로그아웃할 때는 심지 않음): 이 브라우저의 다음 카카오 로그인은 카카오 인증(로그인 화면)을 다시 거치게 표시.
  * 카카오 쪽 로그인 세션이 남아 있어도 GET /auth/kakao가 prompt=login을 붙임 (KAKAO_STATE_COOKIE_PATH 아래에서만 실려 감)
  */
 export function markKakaoReauth(res: Response, secure: boolean) {
