@@ -93,7 +93,7 @@ export class AuthController {
   @ApiOperation({ summary: '이메일 가입', description: `가입 후 바로 로그인됩니다. ${COOKIE_NOTE}` })
   @ApiCreatedResponse({ description: '가입한 내 정보(한 건짜리 배열)', schema: openApiArray(meResponseSchema) })
   @ApiBadRequestResponse({ description: '이메일 형식, 비밀번호 8~64자(영문+숫자), 닉네임 1~30자' })
-  @ApiConflictResponse({ description: '이미 가입된 이메일' })
+  @ApiConflictResponse({ description: '이미 가입된 이메일. 카카오로 가입한 이메일이면 카카오 로그인을 안내하는 문구' })
   @ApiTooManyRequestsResponse({ description: '1분에 10번 초과' })
   async signup(
     @Body({ schema: signupSchema }) body: SignupInput,
@@ -124,8 +124,9 @@ export class AuthController {
   @Post('kakao')
   @HttpCode(200)
   @Throttle(SIGN_IN_LIMIT)
-  @ApiOperation({ summary: '카카오 로그인', description: `프런트가 받은 카카오 인가 코드로 로그인합니다. 처음이면 가입까지 하고, 닉네임은 카카오 닉네임으로 정합니다 (동의하지 않았으면 '식물 집사'. 나중에 동의하고 로그인하면 그때 채움). ${COOKIE_NOTE}` })
+  @ApiOperation({ summary: '카카오 로그인', description: `프런트가 받은 카카오 인가 코드로 로그인합니다. 처음이면 가입까지 하고(카카오 계정 이메일이 계정 이메일이 됨. 이메일을 받지 못하면 400), 닉네임은 카카오 닉네임으로 정합니다 (동의하지 않았으면 '식물 집사'. 나중에 동의하고 로그인하면 그때 채움). ${COOKIE_NOTE}` })
   @ApiOkResponse({ description: '내 정보(한 건짜리 배열)', schema: openApiArray(meResponseSchema) })
+  @ApiBadRequestResponse({ description: '카카오 계정 이메일을 받지 못함 (이메일 제공에 동의하지 않았거나 인증된 이메일이 없음)' })
   @ApiUnauthorizedResponse({ description: '인가 코드가 틀렸거나 이미 썼거나 만료됨' })
   @ApiForbiddenResponse({ description: '정지된 계정' })
   async kakaoLogin(
@@ -151,6 +152,7 @@ export class AuthController {
   @ApiNoContentResponse({ description: '메일을 보냈습니다.' })
   @ApiBadRequestResponse({ description: '이메일 형식이 잘못됨' })
   @ApiTooManyRequestsResponse({ description: `같은 이메일로 ${EMAIL_CODE_RESEND_SECONDS}초 안에 다시 요청했거나, 같은 IP에서 1분에 10번 초과` })
+  @ApiConflictResponse({ description: '카카오로 가입한 이메일 → 메일을 보내지 않음. 카카오 로그인 안내' })
   @ApiServiceUnavailableResponse({ description: '메일 발송 실패 (잠시 후 다시)' })
   async requestEmailCode(@Body({ schema: emailCodeRequestSchema }) body: EmailCodeRequestInput): Promise<void> {
     await this.auth.requestEmailCode(body.email);
@@ -169,6 +171,7 @@ export class AuthController {
     description: `코드가 틀렸거나 만료·이미 사용됨. 한 코드에 ${EMAIL_CODE_MAX_ATTEMPTS}번 틀리면 코드가 폐기되어 다시 받아야 함`,
   })
   @ApiForbiddenResponse({ description: '정지된 계정' })
+  @ApiConflictResponse({ description: '카카오로 가입한 이메일 → 카카오 로그인 안내' })
   @ApiTooManyRequestsResponse({ description: '1분에 10번 초과' })
   async verifyEmailCode(
     @Body({ schema: emailCodeVerifySchema }) body: EmailCodeVerifyInput,
@@ -281,7 +284,7 @@ export class AuthController {
   @ApiQuery({ name: 'state', required: false, description: '`GET /auth/kakao`에서 발급한 값 (state 쿠키와 같아야 함)' })
   @ApiQuery({ name: 'error', required: false, description: '사용자가 취소하면 카카오가 붙여 보냄 (예: access_denied)' })
   @ApiResponse({ status: 303, description: `로그인 성공 → \`${AFTER_LOGIN_URL}\` (이미 로그인된 상태에서 다시 열린 경우도 포함)` })
-  @ApiBadRequestResponse({ description: 'code가 없음' })
+  @ApiBadRequestResponse({ description: 'code가 없음, 또는 카카오 계정 이메일을 받지 못함' })
   @ApiUnauthorizedResponse({ description: '로그인 취소, state 불일치·만료(10분), 인가 코드가 틀렸거나 이미 씀 → `/auth/kakao`에서 다시 시작' })
   @ApiForbiddenResponse({ description: '정지된 계정' })
   @ApiConflictResponse({ description: '(연결 모드) 이 카카오가 이미 다른 계정에 연결됐거나, 이 계정에 이미 다른 카카오가 연결됨' })
