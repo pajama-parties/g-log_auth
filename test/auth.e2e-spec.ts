@@ -155,8 +155,8 @@ describe('인증 (e2e)', () => {
 
     const out = await http().post('/api/auth/logout').set('Cookie', `refresh_token=${ra}`).expect(204);
     expect((out.headers['set-cookie'] as unknown as string[]).join('\n')).toMatch(/access_token=;/);
-    // 이 브라우저의 다음 카카오 로그인은 카카오 인증을 다시 거치게 표시
-    expect(cookie(out, KAKAO_REAUTH_COOKIE)).toBe('1');
+    // 로그아웃은 카카오 인증을 다시 거치게 하지 않음 (탈퇴할 때만)
+    expect(cookie(out, KAKAO_REAUTH_COOKIE)).toBeUndefined();
     await http().post('/api/auth/refresh').set('Cookie', `refresh_token=${ra}`).expect(401);
     await http().post('/api/auth/refresh').set('Cookie', `refresh_token=${rb}`).expect(204);
   });
@@ -239,7 +239,7 @@ describe('인증 (e2e)', () => {
       expect(kakaoAuthorizeUrl).toHaveBeenLastCalledWith(expect.any(String), { forceLogin: false });
     });
 
-    it('로그아웃·탈퇴한 브라우저(kakao_reauth 쿠키)면 GET /auth/kakao가 카카오 로그인 화면을 다시 띄우게 요청', async () => {
+    it('탈퇴한 브라우저(kakao_reauth 쿠키)면 GET /auth/kakao가 카카오 로그인 화면을 다시 띄우게 요청', async () => {
       await http().get('/auth/kakao').set('Host', callbackHost()).set('Cookie', `${KAKAO_REAUTH_COOKIE}=1`).expect(302);
       expect(kakaoAuthorizeUrl).toHaveBeenLastCalledWith(expect.any(String), { forceLogin: true });
     });

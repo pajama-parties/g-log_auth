@@ -37,7 +37,7 @@ export class KakaoClient {
 
   /**
    * 카카오 로그인 화면 주소 (GET /auth/kakao 에서 사용).
-   * forceLogin: 이번 요청만 prompt=login (로그아웃·탈퇴한 브라우저). KAKAO_FORCE_LOGIN이 켜져 있으면 항상
+   * forceLogin: 이번 요청만 prompt=login (탈퇴한 브라우저). KAKAO_FORCE_LOGIN이 켜져 있으면 항상
    */
   authorizeUrl(state: string, opts: { forceLogin?: boolean } = {}): string {
     const url = new URL('https://kauth.kakao.com/oauth/authorize');

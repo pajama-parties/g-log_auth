@@ -35,7 +35,7 @@ import type { AuthConfig } from '../config/auth.config.js';
 import type { User } from '../database/schema/entities/auth/user.entity.js';
 import { meResponseSchema, type MeResponse } from '../me/me.schemas.js';
 import { MeService } from '../me/me.service.js';
-import { clearAuthCookies, clearKakaoReauth, durationMs, markKakaoReauth, readCookie, setAuthCookies } from './auth-cookies.js';
+import { clearAuthCookies, clearKakaoReauth, durationMs, readCookie, setAuthCookies } from './auth-cookies.js';
 import { ACCESS_COOKIE, AUTH_CONFIG, KAKAO_LINK_COOKIE, KAKAO_REAUTH_COOKIE, KAKAO_STATE_COOKIE, REFRESH_COOKIE } from './auth.constants.js';
 import {
   emailCodeRequestSchema,
@@ -206,14 +206,14 @@ export class AuthController {
   @ApiOperation({
     summary: '로그아웃',
     description:
-      '이 기기의 로그인만 끝냅니다. access 토큰이 만료됐어도 됩니다. 이 브라우저의 다음 카카오 로그인은 카카오 로그인 화면(인증)을 다시 거칩니다.',
+      '이 기기의 로그인만 끝냅니다. access 토큰이 만료됐어도 됩니다. 다음 카카오 로그인은 카카오 인증 없이 바로 됩니다(카카오 로그인 화면을 다시 띄우는 건 탈퇴했을 때만).',
   })
   @ApiNoContentResponse({ description: '쿠키를 지웠습니다.' })
   async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const refreshToken = readCookie(req.headers.cookie, REFRESH_COOKIE);
     if (refreshToken) await this.tokens.revoke(refreshToken);
+    // 카카오 인증을 다시 거치게 하는 표시는 탈퇴할 때만 (로그아웃 뒤에는 카카오 세션이 있으면 화면 없이 바로 로그인)
     clearAuthCookies(res, this.config.secureCookies);
-    markKakaoReauth(res, this.config.secureCookies);
   }
 
   /** 브라우저로 열면 카카오 로그인 화면으로 */
@@ -223,7 +223,7 @@ export class AuthController {
     description: [
       '`/api` 접두사 없음. 브라우저 주소창이나 `<a href="/auth/kakao">`로 이동하세요 (fetch·이 페이지의 Try it out으로는 카카오 화면이 열리지 않습니다).',
       'state 쿠키(10분, 1회용)를 심고 카카오 로그인 화면으로 보냅니다. 로그인하면 카카오가 `GET /auth/kakao/callback`으로 돌려보냅니다.',
-      '브라우저가 이미 카카오에 로그인돼 있고 예전에 동의했으면 카카오가 화면 없이 바로 돌려보냅니다. 단, 이 브라우저에서 로그아웃·탈퇴한 뒤의 첫 카카오 로그인은 카카오 로그인 화면을 다시 띄웁니다(`kakao_reauth` 쿠키 → `prompt=login`). 매번 띄우려면 서버 `.env`에 `KAKAO_FORCE_LOGIN=true` (개발 환경은 기본으로 켜짐).',
+      '브라우저가 이미 카카오에 로그인돼 있고 예전에 동의했으면 카카오가 화면 없이 바로 돌려보냅니다. 단, 이 브라우저에서 탈퇴한 뒤의 첫 카카오 로그인은 카카오 로그인 화면을 다시 띄웁니다(`kakao_reauth` 쿠키 → `prompt=login`). 매번 띄우려면 서버 `.env`에 `KAKAO_FORCE_LOGIN=true` (개발 환경은 기본으로 켜짐).',
       'Redirect URI와 다른 호스트(예: `127.0.0.1`)로 열면 먼저 Redirect URI 호스트(예: `localhost`)의 `/auth/kakao`로 302 이동합니다 (state 쿠키가 콜백에 실리도록).',
     ].join('\n\n'),
   })
@@ -256,7 +256,7 @@ export class AuthController {
       res.clearCookie(KAKAO_LINK_COOKIE, { path: KAKAO_STATE_COOKIE_PATH });
     }
     const state = issueKakaoState(res, this.config.secureCookies);
-    // 로그아웃·탈퇴한 브라우저면 카카오 로그인 세션이 남아 있어도 카카오 인증을 다시 거침
+    // 탈퇴한 브라우저면 카카오 로그인 세션이 남아 있어도 카카오 인증을 다시 거침
     const reauth = readCookie(req.headers.cookie, KAKAO_REAUTH_COOKIE) === '1';
     res.redirect(this.kakao.authorizeUrl(state, { forceLogin: reauth }));
   }
