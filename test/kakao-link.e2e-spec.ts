@@ -15,6 +15,7 @@ import { In, type DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module.js';
 import { configureApp } from '../src/app.setup.js';
 import { AUTH_CONFIG, KAKAO_LINK_COOKIE, KAKAO_STATE_COOKIE } from '../src/auth/auth.constants.js';
+import { KAKAO_EMAIL_REQUIRED, KAKAO_EMAIL_TAKEN } from '../src/auth/auth.service.js';
 import { KakaoClient, type KakaoProfile } from '../src/auth/kakao.client.js';
 import type { AuthConfig } from '../src/config/auth.config.js';
 import { OAuthAccount } from '../src/database/schema/entities/auth/oauth-account.entity.js';
@@ -117,21 +118,45 @@ describe('카카오 ↔ 이메일 계정 연결 (e2e)', () => {
       expect(byKakao.me).toMatchObject({ email, kakaoLinked: true, emailLogin: true });
     });
 
-    it('카카오로 먼저 가입하면 카카오 이메일이 계정 이메일이 되고, 이메일 코드 로그인도 같은 계정', async () => {
+    it('카카오로 가입하면 카카오 이메일이 계정 이메일. 그 이메일로 가입·코드 로그인하면 409 + 카카오 로그인 안내', async () => {
       const email = newEmail('a2');
       const byKakao = await kakaoLogin(kakaoAccount('a2', email));
       const user = await db.getRepository(User).findOneByOrFail({ id: byKakao.userId });
       expect(user).toMatchObject({ email, emailVerified: true });
-      const byEmail = await emailCodeLogin(email);
-      expect(byEmail.userId).toBe(byKakao.userId);
+
+      const signup = await http().post('/api/auth/signup').send({ email, password: 'password123', name: '또 가입' }).expect(409);
+      expect(signup.body.message).toBe(KAKAO_EMAIL_TAKEN);
+      // 대소문자만 달라도 같은 이메일
+      const code = await http().post('/api/auth/email/code').send({ email: email.toUpperCase() }).expect(409);
+      expect(code.body.message).toBe(KAKAO_EMAIL_TAKEN);
+      mailbox.assertNotSent({ to: email }); // 메일도 보내지 않음
+      await http().post('/api/auth/email/verify').send({ email, code: '123456' }).expect(409);
+      expect(await db.getRepository(User).countBy({ email })).toBe(1);
     });
 
-    it('이 기능 전에 카카오로 가입한 계정(계정 이메일 비어 있음)도 이메일 코드 로그인하면 같은 계정', async () => {
+    it('이메일을 저장하기 전에 카카오로 가입한 계정(계정 이메일 비어 있음)의 카카오 이메일도 409, 다음 카카오 로그인 때 이메일 채움', async () => {
       const email = newEmail('a3');
-      const byKakao = await kakaoLogin(kakaoAccount('a3', email));
+      const code = kakaoAccount('a3', email);
+      const byKakao = await kakaoLogin(code);
       await db.getRepository(User).update({ id: byKakao.userId }, { email: null, emailVerified: false }); // 옛 데이터처럼
-      const byEmail = await emailCodeLogin(email);
-      expect(byEmail.userId).toBe(byKakao.userId);
+      await http().post('/api/auth/email/code').send({ email }).expect(409);
+      await http().post('/api/auth/signup').send({ email, password: 'password123', name: '또 가입' }).expect(409);
+      expect((await kakaoLogin(code)).userId).toBe(byKakao.userId);
+      expect(await db.getRepository(User).findOneByOrFail({ id: byKakao.userId })).toMatchObject({ email, emailVerified: true });
+    });
+
+    it('카카오 이메일을 받지 못하면 400 (가입하지 않음). 옛 계정도 계정 이메일이 없으면 400', async () => {
+      const code = kakaoAccount('a6', null);
+      const res = await http().post('/api/auth/kakao').send({ code }).expect(400);
+      expect(res.body.message).toBe(KAKAO_EMAIL_REQUIRED);
+      expect(await db.getRepository(OAuthAccount).countBy({ providerUserId: kakaoProfiles.get(code)!.id })).toBe(0);
+
+      const email = newEmail('a6');
+      const withEmail = kakaoAccount('a6-old', email);
+      const old = await kakaoLogin(withEmail);
+      await db.getRepository(User).update({ id: old.userId }, { email: null }); // 옛 데이터처럼
+      kakaoProfiles.set(withEmail, { ...kakaoProfiles.get(withEmail)!, email: null }); // 이번엔 이메일 동의 안 함
+      await http().post('/api/auth/kakao').send({ code: withEmail }).expect(400);
     });
 
     it('코드만 요청하고 인증 안 한 빈 계정은 카카오 로그인이 가져가서 인증 처리', async () => {
@@ -195,7 +220,7 @@ describe('카카오 ↔ 이메일 계정 연결 (e2e)', () => {
     });
 
     it('이미 다른 계정에 연결된 카카오, 또는 이미 카카오가 있는 계정이면 409', async () => {
-      const other = await kakaoLogin(kakaoAccount('b2-owner', null));
+      const other = await kakaoLogin(kakaoAccount('b2-owner', newEmail('b2-owner')));
       const me = await emailCodeLogin(newEmail('b2'));
       await linkFlow(me.access, 'code-b2-owner', 409);
 
@@ -216,13 +241,13 @@ describe('카카오 ↔ 이메일 계정 연결 (e2e)', () => {
       const after = await http().get('/api/me').set('Cookie', `access_token=${me.access}`).expect(200);
       expect(after.body[0]).toMatchObject({ kakaoLinked: false, emailLogin: true });
       expect((await emailCodeLogin(email)).userId).toBe(me.userId);
-      // 해제한 카카오로 로그인하면 (이메일이 없으니) 새 계정
-      expect((await kakaoLogin('code-b3')).userId).not.toBe(me.userId);
+      // 해제한 카카오(이메일 동의 안 함)로 로그인하면 가입되지 않음
+      await http().post('/api/auth/kakao').send({ code: 'code-b3' }).expect(400);
     });
 
-    it('이메일 없는 카카오 계정은 해제하면 로그인할 방법이 없어서 409', async () => {
-      const me = await kakaoLogin(kakaoAccount('b4', null));
-      expect(me.me).toMatchObject({ kakaoLinked: true, emailLogin: false });
+    it('이메일 없는 카카오 계정(옛 데이터)은 해제하면 로그인할 방법이 없어서 409', async () => {
+      const me = await kakaoLogin(kakaoAccount('b4', newEmail('b4')));
+      await db.getRepository(User).update({ id: me.userId }, { email: null });
       await http().delete('/api/me/kakao').set('Cookie', `access_token=${me.access}`).expect(409);
     });
   });

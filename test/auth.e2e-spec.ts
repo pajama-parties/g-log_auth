@@ -30,7 +30,7 @@ describe('인증 (e2e)', () => {
   let app: INestApplication<App>;
   let db: DataSource;
   const kakaoId = `test-${randomUUID()}`;
-  let profile: KakaoProfile = { id: kakaoId, nickname: '테스트 집사', email: null, profileImageUrl: null };
+  let profile: KakaoProfile = { id: kakaoId, nickname: '테스트 집사', email: `${kakaoId}@example.com`, profileImageUrl: null };
   /** 카카오 앱 연결 끊기 (탈퇴 때 부름) */
   const kakaoUnlink = vi.fn(async (_kakaoUserId: string) => true);
   /** 카카오 로그인 화면 주소 (forceLogin = prompt=login 여부를 확인) */
