@@ -1,5 +1,13 @@
 import type { Response } from 'express';
-import { clearKakaoReauth, durationMs, markKakaoReauth, readCookie } from './auth-cookies.js';
+import type { TokenPair } from '@nestjs/authentication';
+import {
+  clearAuthCookies,
+  clearKakaoReauth,
+  durationMs,
+  markKakaoReauth,
+  readCookie,
+  setAuthCookies,
+} from './auth-cookies.js';
 
 describe('auth-cookies', () => {
   it('durationMs: 15m, 14d 를 밀리초로', () => {
@@ -15,6 +23,19 @@ describe('auth-cookies', () => {
     expect(readCookie(header, 'missing')).toBeUndefined();
     expect(readCookie(undefined, 'access_token')).toBeUndefined();
     expect(readCookie('access_token=%E0%A4%A', 'access_token')).toBeUndefined();
+  });
+
+  it('setAuthCookies / clearAuthCookies: refresh 쿠키는 Path=/ (웹 페이지 요청에도 실림), 예전 /api/auth 쿠키는 지움', () => {
+    const res = { cookie: vi.fn(), clearCookie: vi.fn() };
+    const pair = { accessToken: 'a', refreshToken: 'r', expiresIn: 900 } as TokenPair;
+    setAuthCookies(res as unknown as Response, pair, { secure: false, refreshTtlMs: 1000 });
+    expect(res.cookie).toHaveBeenCalledWith('refresh_token', 'r', expect.objectContaining({ httpOnly: true, path: '/', maxAge: 1000 }));
+    expect(res.clearCookie).toHaveBeenCalledWith('refresh_token', expect.objectContaining({ path: '/api/auth' }));
+
+    res.clearCookie.mockClear();
+    clearAuthCookies(res as unknown as Response, false);
+    const paths = res.clearCookie.mock.calls.filter(([name]) => name === 'refresh_token').map(([, opts]) => opts.path);
+    expect(paths).toEqual(['/', '/api/auth']);
   });
 
   it('markKakaoReauth / clearKakaoReauth: /auth/kakao 경로의 HttpOnly 쿠키를 심고 지움', () => {

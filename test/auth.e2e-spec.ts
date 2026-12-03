@@ -95,7 +95,10 @@ describe('인증 (e2e)', () => {
     expect(cookie(first, 'refresh_token')).toBeDefined();
     const setCookies = (first.headers['set-cookie'] as unknown as string[]).join('\n');
     expect(setCookies).toMatch(/access_token=[^;]+;.*HttpOnly/);
-    expect(setCookies).toMatch(/refresh_token=[^;]+;.*Path=\/api\/auth/);
+    // 웹(PHP) 페이지 요청에도 실려야 갱신 가능 → Path=/
+    expect(setCookies).toMatch(/refresh_token=[^;]+;.*Path=\/;/);
+    // 예전 경로(/api/auth)에 남은 refresh 쿠키는 지움
+    expect(setCookies).toMatch(/refresh_token=;.*Path=\/api\/auth;.*Expires=Thu, 01 Jan 1970/);
 
     profile = { ...profile, nickname: '바뀐 닉네임' }; // 카카오 닉네임이 바뀌어도 우리 닉네임은 유지
     await http().post('/api/auth/kakao').send({ code: 'good-code' }).expect(200);

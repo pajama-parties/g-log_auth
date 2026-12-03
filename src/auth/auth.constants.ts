@@ -14,5 +14,10 @@ export const KAKAO_LINK_COOKIE = 'kakao_link';
  */
 export const KAKAO_REAUTH_COOKIE = 'kakao_reauth';
 
-/** refresh 쿠키는 이 경로 아래 요청에만 실려 감 (/api/auth/refresh, /api/auth/logout) */
-export const REFRESH_COOKIE_PATH = '/api/auth';
+/**
+ * refresh 쿠키 경로. 웹(PHP)이 페이지 요청(/, /dashboard ...)에서 받은 쿠키로 대신 갱신하므로 모든 경로에 실려야 함.
+ * (/api/auth 로 좁히면 PHP가 refresh 토큰을 못 받아 access 만료 15분 뒤 로그인 화면으로 튕김)
+ */
+export const REFRESH_COOKIE_PATH = '/';
+/** 예전 refresh 쿠키 경로. 남아 있으면 /api/auth 요청에 먼저 실려 이미 쓴 토큰으로 판정되므로 발급·삭제 때 함께 지움 */
+export const LEGACY_REFRESH_COOKIE_PATH = '/api/auth';

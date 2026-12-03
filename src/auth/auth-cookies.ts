@@ -1,6 +1,12 @@
 import type { CookieOptions, Response } from 'express';
 import type { TokenPair } from '@nestjs/authentication';
-import { ACCESS_COOKIE, KAKAO_REAUTH_COOKIE, REFRESH_COOKIE, REFRESH_COOKIE_PATH } from './auth.constants.js';
+import {
+  ACCESS_COOKIE,
+  KAKAO_REAUTH_COOKIE,
+  LEGACY_REFRESH_COOKIE_PATH,
+  REFRESH_COOKIE,
+  REFRESH_COOKIE_PATH,
+} from './auth.constants.js';
 import { KAKAO_STATE_COOKIE_PATH } from './kakao-state.js';
 
 const UNIT_MS = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as const;
@@ -42,11 +48,19 @@ export function setAuthCookies(res: Response, tokens: TokenPair, opts: { secure:
     path: REFRESH_COOKIE_PATH,
     maxAge: opts.refreshTtlMs,
   });
+  // 경로가 달라 새 쿠키와 별개. 새 쿠키 뒤에 둬서 Set-Cookie 첫 refresh_token 줄은 항상 새 값
+  clearLegacyRefresh(res, opts.secure);
 }
 
 export function clearAuthCookies(res: Response, secure: boolean) {
   res.clearCookie(ACCESS_COOKIE, { ...base(secure), path: '/' });
   res.clearCookie(REFRESH_COOKIE, { ...base(secure), path: REFRESH_COOKIE_PATH });
+  clearLegacyRefresh(res, secure);
+}
+
+/** 예전 경로(/api/auth)에 남은 refresh 쿠키 삭제 */
+function clearLegacyRefresh(res: Response, secure: boolean) {
+  res.clearCookie(REFRESH_COOKIE, { ...base(secure), path: LEGACY_REFRESH_COOKIE_PATH });
 }
 
 /** 다시 인증 표시 쿠키 수명. 로그아웃하고 오래 지나도 다음 카카오 로그인은 인증을 거치게 넉넉히 */
