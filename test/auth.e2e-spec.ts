@@ -1,17 +1,19 @@
 /**
  * 인증 e2e: 도커 PostgreSQL(npm run db:up + migration:run)이 켜져 있어야 함.
  * 카카오 서버 대신 KakaoClient를 가짜로 바꿔서, 가입·로그인·쿠키·refresh 회전·재사용 감지·로그아웃을 확인.
+ * 처음 보는 카카오는 이메일 확인 단계를 거쳐 가입함 (자세한 경우는 kakao-link.e2e-spec.ts)
  */
 import { randomUUID } from 'node:crypto';
 import { Test } from '@nestjs/testing';
 import { UnauthorizedException, type INestApplication } from '@nestjs/common';
+import { InMemoryMailTransport, MailTransport } from '@nestjs/mail';
 import { getDataSourceToken } from '@nestjs/typeorm';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import type { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module.js';
 import { configureApp } from '../src/app.setup.js';
-import { AUTH_CONFIG, KAKAO_REAUTH_COOKIE, KAKAO_STATE_COOKIE } from '../src/auth/auth.constants.js';
+import { AUTH_CONFIG, KAKAO_REAUTH_COOKIE, KAKAO_SIGNUP_COOKIE, KAKAO_STATE_COOKIE } from '../src/auth/auth.constants.js';
 import { KakaoClient, type KakaoProfile } from '../src/auth/kakao.client.js';
 import type { AuthConfig } from '../src/config/auth.config.js';
 import { OAuthAccount } from '../src/database/schema/entities/auth/oauth-account.entity.js';
@@ -35,6 +37,9 @@ describe('인증 (e2e)', () => {
   const kakaoUnlink = vi.fn(async (_kakaoUserId: string) => true);
   /** 카카오 로그인 화면 주소 (forceLogin = prompt=login 여부를 확인) */
   const kakaoAuthorizeUrl = vi.fn((_state: string, _opts?: { forceLogin?: boolean }) => 'https://kauth.kakao.com/oauth/authorize');
+  const mailbox = new InMemoryMailTransport();
+  /** 가입할 때 입력하는 이메일 (탈퇴하면 계정 이메일이 비므로 다시 써도 됨) */
+  const signupEmail = `${kakaoId}@example.com`;
 
   beforeAll(async () => {
     process.env.SIGN_IN_RATE_LIMIT = '1000'; // 로그인을 여러 번 하므로 횟수 제한을 풂
@@ -48,6 +53,8 @@ describe('인증 (e2e)', () => {
         authorizeUrl: kakaoAuthorizeUrl,
         unlink: kakaoUnlink,
       })
+      .overrideProvider(MailTransport)
+      .useValue(mailbox)
       .compile();
     app = moduleRef.createNestApplication();
     configureApp(app);
@@ -71,9 +78,30 @@ describe('인증 (e2e)', () => {
 
   const http = () => request(app.getHttpServer());
 
+  /** 처음 보는 카카오 → 이메일 입력 → 코드 확인으로 가입. 가입 응답(로그인 쿠키 포함)을 돌려줌 */
+  async function signup() {
+    const start = await http().post('/api/auth/kakao').send({ code: 'good-code' }).expect(202);
+    const ticket = `${KAKAO_SIGNUP_COOKIE}=${cookie(start, KAKAO_SIGNUP_COOKIE)}`;
+    await http().post('/api/auth/kakao/signup/code').set('Cookie', ticket).send({ email: signupEmail }).expect(204);
+    const code = /(\d{6})/.exec(mailbox.assertSent({ to: signupEmail }).subject)![1];
+    return http().post('/api/auth/kakao/signup/verify').set('Cookie', ticket).send({ email: signupEmail, code }).expect(200);
+  }
+
+  /** 이 카카오가 아직 가입 전이면 가입부터 */
+  async function ensureSignedUp() {
+    const link = await db.getRepository(OAuthAccount).findOne({ where: { provider: 'KAKAO', providerUserId: kakaoId } });
+    if (!link) await signup();
+  }
+
+  /** 가입한 가짜 카카오로 로그인 (200) */
+  async function kakaoPost() {
+    await ensureSignedUp();
+    return http().post('/api/auth/kakao').send({ code: 'good-code' }).expect(200);
+  }
+
   /** 가짜 카카오로 로그인하고 access/refresh 쿠키와 user id를 돌려줌 */
   async function login() {
-    const res = await http().post('/api/auth/kakao').send({ code: 'good-code' }).expect(200);
+    const res = await kakaoPost();
     const link = await db.getRepository(OAuthAccount).findOneOrFail({ where: { provider: 'KAKAO', providerUserId: kakaoId } });
     createdUserIds.add(link.userId);
     return { userId: link.userId, access: cookie(res, 'access_token')!, refresh: cookie(res, 'refresh_token')! };
@@ -88,9 +116,9 @@ describe('인증 (e2e)', () => {
     await http().post('/api/auth/kakao').send({}).expect(400);
   });
 
-  it('첫 로그인: 가입 + 쿠키 발급, 두 번째 로그인은 같은 계정', async () => {
-    const first = await http().post('/api/auth/kakao').send({ code: 'good-code' }).expect(200);
-    expect(first.body).toEqual([expect.objectContaining({ name: '테스트 집사', role: '식물 집사', potCount: 0 })]);
+  it('첫 로그인: 이메일 확인 후 가입 + 쿠키 발급, 두 번째 로그인은 바로 같은 계정', async () => {
+    const first = await signup();
+    expect(first.body).toEqual([expect.objectContaining({ name: '테스트 집사', role: '식물 집사', potCount: 0, email: signupEmail })]);
     expect(cookie(first, 'access_token')).toBeDefined();
     expect(cookie(first, 'refresh_token')).toBeDefined();
     const setCookies = (first.headers['set-cookie'] as unknown as string[]).join('\n');
@@ -101,7 +129,7 @@ describe('인증 (e2e)', () => {
     expect(setCookies).toMatch(/refresh_token=;.*Path=\/api\/auth;.*Expires=Thu, 01 Jan 1970/);
 
     profile = { ...profile, nickname: '바뀐 닉네임' }; // 카카오 닉네임이 바뀌어도 우리 닉네임은 유지
-    await http().post('/api/auth/kakao').send({ code: 'good-code' }).expect(200);
+    await kakaoPost();
     const links = await db.getRepository(OAuthAccount).count({ where: { provider: 'KAKAO', providerUserId: kakaoId } });
     expect(links).toBe(1);
     const me = await http().get('/api/me').set('Cookie', `access_token=${cookie(first, 'access_token')}`).expect(200);
@@ -128,7 +156,7 @@ describe('인증 (e2e)', () => {
   });
 
   it('access 토큰: 쿠키와 Bearer 헤더 둘 다 됨', async () => {
-    const login = await http().post('/api/auth/kakao').send({ code: 'good-code' }).expect(200);
+    const login = await kakaoPost();
     const access = cookie(login, 'access_token')!;
     await http().get('/api/me').set('Cookie', `access_token=${access}`).expect(200);
     await http().get('/api/me').set('Authorization', `Bearer ${access}`).expect(200);
@@ -136,7 +164,7 @@ describe('인증 (e2e)', () => {
   });
 
   it('refresh: 새 토큰으로 바뀌고, 쓴 토큰을 또 쓰면 그 로그인 전체가 끊김', async () => {
-    const login = await http().post('/api/auth/kakao').send({ code: 'good-code' }).expect(200);
+    const login = await kakaoPost();
     const r1 = cookie(login, 'refresh_token')!;
 
     const rotated = await http().post('/api/auth/refresh').set('Cookie', `refresh_token=${r1}`).expect(204);
@@ -151,8 +179,8 @@ describe('인증 (e2e)', () => {
   });
 
   it('로그아웃하면 그 refresh 토큰은 더 못 씀 (다른 기기 로그인은 유지)', async () => {
-    const deviceA = await http().post('/api/auth/kakao').send({ code: 'good-code' }).expect(200);
-    const deviceB = await http().post('/api/auth/kakao').send({ code: 'good-code' }).expect(200);
+    const deviceA = await kakaoPost();
+    const deviceB = await kakaoPost();
     const ra = cookie(deviceA, 'refresh_token')!;
     const rb = cookie(deviceB, 'refresh_token')!;
 
@@ -165,7 +193,7 @@ describe('인증 (e2e)', () => {
   });
 
   it('정지된 계정은 갖고 있던 access 토큰으로도 401, 다시 로그인하면 403', async () => {
-    const login = await http().post('/api/auth/kakao').send({ code: 'good-code' }).expect(200);
+    const login = await kakaoPost();
     const access = cookie(login, 'access_token')!;
     const link = await db.getRepository(OAuthAccount).findOneOrFail({ where: { provider: 'KAKAO', providerUserId: kakaoId } });
 
@@ -217,6 +245,7 @@ describe('인증 (e2e)', () => {
       // 카카오 쪽 앱 연결도 끊어서, 다시 로그인하면 카카오 동의 화면부터 거침
       expect(kakaoUnlink).toHaveBeenCalledWith(kakaoId);
 
+      // 탈퇴하면 카카오 연결도 지워져서, 다시 로그인하면 처음 보는 카카오처럼 이메일 확인부터
       const again = await login();
       expect(again.userId).not.toBe(userId);
     });
@@ -248,6 +277,7 @@ describe('인증 (e2e)', () => {
     });
 
     it('버튼을 누를 때 받은 state로 콜백하면 로그인 후 /api/me 로, 쿠키 없거나 다르면 "만료" 401', async () => {
+      await ensureSignedUp();
       const issued = await http().post('/api/auth/dev/state').expect(200);
       const state = issued.body.state as string;
       expect(cookie(issued, KAKAO_STATE_COOKIE)).toBe(state);

@@ -29,11 +29,10 @@ describe('KakaoClient.authorizeUrl', () => {
     expect(() => clientFor('production', { KAKAO_FORCE_LOGIN: 'yes' })).toThrow(/true 또는 false/);
   });
 
-  it('동의항목(scope): 기본은 닉네임·이메일, KAKAO_SCOPE로 바꿀 수 있다', () => {
-    expect(new URL(clientFor(undefined).authorizeUrl('s')).searchParams.get('scope')).toBe('profile_nickname,account_email');
+  it('동의항목(scope): 기본은 닉네임만, KAKAO_SCOPE로 바꿀 수 있다 (이메일을 따로 붙이지 않음)', () => {
+    expect(new URL(clientFor(undefined).authorizeUrl('s')).searchParams.get('scope')).toBe('profile_nickname');
     const custom = clientFor(undefined, { KAKAO_SCOPE: 'profile_nickname, profile_image' });
-    // 이메일은 KAKAO_SCOPE에서 빠져 있어도 항상 요청
-    expect(new URL(custom.authorizeUrl('s')).searchParams.get('scope')).toBe('profile_nickname,profile_image,account_email');
+    expect(new URL(custom.authorizeUrl('s')).searchParams.get('scope')).toBe('profile_nickname,profile_image');
   });
 
   it('운영 환경(NODE_ENV=production)에서는 prompt를 붙이지 않는다', () => {

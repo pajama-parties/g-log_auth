@@ -36,7 +36,16 @@ import type { User } from '../database/schema/entities/auth/user.entity.js';
 import { meResponseSchema, type MeResponse } from '../me/me.schemas.js';
 import { MeService } from '../me/me.service.js';
 import { type AuthCookieScope, clearAuthCookies, clearKakaoReauth, durationMs, readCookie, setAuthCookies } from './auth-cookies.js';
-import { ACCESS_COOKIE, AUTH_CONFIG, KAKAO_LINK_COOKIE, KAKAO_REAUTH_COOKIE, KAKAO_STATE_COOKIE, REFRESH_COOKIE } from './auth.constants.js';
+import {
+  ACCESS_COOKIE,
+  AUTH_CONFIG,
+  KAKAO_LINK_COOKIE,
+  KAKAO_REAUTH_COOKIE,
+  KAKAO_SIGNUP_COOKIE,
+  KAKAO_SIGNUP_COOKIE_PATH,
+  KAKAO_STATE_COOKIE,
+  REFRESH_COOKIE,
+} from './auth.constants.js';
 import {
   emailCodeRequestSchema,
   emailCodeVerifySchema,
@@ -50,14 +59,24 @@ import {
   type SignupInput,
 } from './auth.schemas.js';
 import { AuthService, EMAIL_CODE_MAX_ATTEMPTS, EMAIL_CODE_RESEND_SECONDS, EMAIL_CODE_TTL_MINUTES } from './auth.service.js';
-import { KAKAO_LINK_TTL_MS, verifyKakaoLinkTicket } from './kakao-link.js';
+import {
+  KAKAO_LINK_TTL_MS,
+  KAKAO_SIGNUP_TTL_MS,
+  type KakaoSignupTicket,
+  signKakaoSignupTicket,
+  verifyKakaoLinkTicket,
+  verifyKakaoSignupTicket,
+} from './kakao-link.js';
 import { KAKAO_STATE_COOKIE_PATH, issueKakaoState } from './kakao-state.js';
-import { KakaoClient } from './kakao.client.js';
+import { KakaoClient, type KakaoProfile } from './kakao.client.js';
 
 /** 비밀번호 무작위 대입 방지: 같은 IP에서 1분에 SIGN_IN_RATE_LIMIT(기본 10)번까지. 요청마다 읽어서 테스트에서 바꿀 수 있음 */
 const SIGN_IN_LIMIT = { default: { limit: () => Number(process.env.SIGN_IN_RATE_LIMIT ?? 10), ttl: 60_000 } };
 /** 카카오 콜백 성공 후 이동할 곳 (로그인한 내 정보 JSON) */
 const AFTER_LOGIN_URL = '/api/me';
+/** 처음 보는 카카오: 콜백 후 이메일 확인 창을 띄울 로그인 화면 (서비스 웹) */
+const KAKAO_SIGNUP_URL = '/login?kakao=signup';
+const KAKAO_SIGNUP_EXPIRED = '카카오 가입 요청이 만료되었습니다. 카카오로 다시 시작해 주세요.';
 const COOKIE_NOTE ='access_token(15분)·refresh_token(14일) HttpOnly 쿠키를 설정합니다.';
 
 function sameString(a: string, b: string): boolean {
@@ -93,7 +112,7 @@ export class AuthController {
   @ApiOperation({ summary: '이메일 가입', description: `가입 후 바로 로그인됩니다. ${COOKIE_NOTE}` })
   @ApiCreatedResponse({ description: '가입한 내 정보(한 건짜리 배열)', schema: openApiArray(meResponseSchema) })
   @ApiBadRequestResponse({ description: '이메일 형식, 비밀번호 8~64자(영문+숫자), 닉네임 1~30자' })
-  @ApiConflictResponse({ description: '이미 가입된 이메일. 카카오로 가입한 이메일이면 카카오 로그인을 안내하는 문구' })
+  @ApiConflictResponse({ description: '이미 가입된 이메일' })
   @ApiTooManyRequestsResponse({ description: '1분에 10번 초과' })
   async signup(
     @Body({ schema: signupSchema }) body: SignupInput,
@@ -124,17 +143,79 @@ export class AuthController {
   @Post('kakao')
   @HttpCode(200)
   @Throttle(SIGN_IN_LIMIT)
-  @ApiOperation({ summary: '카카오 로그인', description: `프런트가 받은 카카오 인가 코드로 로그인합니다. 처음이면 가입까지 하고(카카오 계정 이메일이 계정 이메일이 됨. 이메일을 받지 못하면 400), 닉네임은 카카오 닉네임으로 정합니다 (동의하지 않았으면 '식물 집사'. 나중에 동의하고 로그인하면 그때 채움). ${COOKIE_NOTE}` })
+  @ApiOperation({
+    summary: '카카오 로그인',
+    description: [
+      `프런트가 받은 카카오 인가 코드로 로그인합니다. 이미 연결된 카카오면 로그인되고 ${COOKIE_NOTE}`,
+      '처음 보는 카카오면 계정을 만들지 않고 202와 카카오 가입 쿠키(10분)를 돌려줍니다. 이어서 사용자에게 이메일을 받아 `POST /api/auth/kakao/signup/code` → `/verify`로 가입을 마치세요. 그 이메일의 계정이 이미 있으면 그 계정에 카카오가 연결됩니다.',
+    ].join('\n\n'),
+  })
   @ApiOkResponse({ description: '내 정보(한 건짜리 배열)', schema: openApiArray(meResponseSchema) })
-  @ApiBadRequestResponse({ description: '카카오 계정 이메일을 받지 못함 (이메일 제공에 동의하지 않았거나 인증된 이메일이 없음)' })
+  @ApiResponse({ status: 202, description: '처음 보는 카카오 → `{ "signup": "email" }`. 이메일 확인 단계로' })
   @ApiUnauthorizedResponse({ description: '인가 코드가 틀렸거나 이미 썼거나 만료됨' })
   @ApiForbiddenResponse({ description: '정지된 계정' })
   async kakaoLogin(
     @Body({ schema: kakaoLoginSchema }) body: KakaoLoginInput,
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
+  ): Promise<MeResponse[] | { signup: 'email' }> {
+    const result = await this.auth.loginWithKakao(body.code, req.ip);
+    if ('signup' in result) {
+      this.startKakaoSignup(res, result.signup);
+      res.status(202);
+      return { signup: 'email' };
+    }
+    return this.issue(result.user, 'kakao', res);
+  }
+
+  @Post('kakao/signup/code')
+  @HttpCode(204)
+  @Throttle(SIGN_IN_LIMIT)
+  @ApiOperation({
+    summary: '카카오 가입 ① 이메일 인증 코드 받기',
+    description: [
+      '처음 보는 카카오로 로그인한 뒤(카카오 가입 쿠키가 있을 때) 사용자가 입력한 이메일로 6자리 코드를 보냅니다.',
+      `코드는 ${EMAIL_CODE_TTL_MINUTES}분 동안 한 번만 쓸 수 있습니다. 다음 단계: \`POST /api/auth/kakao/signup/verify\`.`,
+    ].join('\n\n'),
+  })
+  @ApiNoContentResponse({ description: '메일을 보냈습니다.' })
+  @ApiBadRequestResponse({ description: '이메일 형식이 잘못됨' })
+  @ApiUnauthorizedResponse({ description: '카카오 가입 쿠키가 없거나 만료됨(10분) → 카카오로 다시 시작' })
+  @ApiConflictResponse({ description: '이 카카오는 이미 가입됨, 또는 그 이메일의 계정에 이미 다른 카카오가 연결됨' })
+  @ApiTooManyRequestsResponse({ description: `같은 이메일로 ${EMAIL_CODE_RESEND_SECONDS}초 안에 다시 요청했거나, 같은 IP에서 1분에 10번 초과` })
+  @ApiServiceUnavailableResponse({ description: '메일 발송 실패 (잠시 후 다시)' })
+  async requestKakaoSignupCode(@Body({ schema: emailCodeRequestSchema }) body: EmailCodeRequestInput, @Req() req: Request): Promise<void> {
+    await this.auth.requestKakaoSignupCode(this.kakaoSignupTicket(req), body.email);
+  }
+
+  @Post('kakao/signup/verify')
+  @HttpCode(200)
+  @Throttle(SIGN_IN_LIMIT)
+  @ApiOperation({
+    summary: '카카오 가입 ② 코드 인증 → 가입·연결 후 로그인',
+    description: [
+      '코드가 맞으면 그 이메일의 계정에 카카오를 연결하고 로그인합니다. 그 이메일로 가입한 계정이 없었으면 새 계정이 됩니다.',
+      `이메일 인증을 하지 않은 비밀번호 계정이었다면 그 비밀번호와 기존 로그인은 모두 없앱니다 (남이 먼저 가입해 둔 계정일 수 있어서). ${COOKIE_NOTE}`,
+    ].join('\n\n'),
+  })
+  @ApiOkResponse({ description: '내 정보(한 건짜리 배열)', schema: openApiArray(meResponseSchema) })
+  @ApiBadRequestResponse({ description: '이메일 형식이 잘못됐거나 코드가 숫자 6자리가 아님' })
+  @ApiUnauthorizedResponse({
+    description: `카카오 가입 쿠키가 없거나 만료됨, 또는 코드가 틀렸거나 만료·이미 사용됨 (한 코드에 ${EMAIL_CODE_MAX_ATTEMPTS}번 틀리면 폐기)`,
+  })
+  @ApiForbiddenResponse({ description: '정지된 계정' })
+  @ApiConflictResponse({ description: '이 카카오는 이미 가입됨, 또는 그 이메일의 계정에 이미 다른 카카오가 연결됨' })
+  @ApiTooManyRequestsResponse({ description: '1분에 10번 초과' })
+  async verifyKakaoSignup(
+    @Body({ schema: emailCodeVerifySchema }) body: EmailCodeVerifyInput,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<MeResponse[]> {
-    const user = await this.auth.loginWithKakao(body.code, req.ip);
+    const { user, revokeSessions } = await this.auth.completeKakaoSignup(this.kakaoSignupTicket(req), body, req.ip);
+    // 남이 정한 비밀번호로 이미 로그인해 있던 기기가 있으면 끊음
+    if (revokeSessions) await this.tokens.revokeAll(String(user.id));
+    res.clearCookie(KAKAO_SIGNUP_COOKIE, { path: KAKAO_SIGNUP_COOKIE_PATH });
+    clearKakaoReauth(res, this.config.secureCookies);
     return this.issue(user, 'kakao', res);
   }
 
@@ -152,7 +233,6 @@ export class AuthController {
   @ApiNoContentResponse({ description: '메일을 보냈습니다.' })
   @ApiBadRequestResponse({ description: '이메일 형식이 잘못됨' })
   @ApiTooManyRequestsResponse({ description: `같은 이메일로 ${EMAIL_CODE_RESEND_SECONDS}초 안에 다시 요청했거나, 같은 IP에서 1분에 10번 초과` })
-  @ApiConflictResponse({ description: '카카오로 가입한 이메일 → 메일을 보내지 않음. 카카오 로그인 안내' })
   @ApiServiceUnavailableResponse({ description: '메일 발송 실패 (잠시 후 다시)' })
   async requestEmailCode(@Body({ schema: emailCodeRequestSchema }) body: EmailCodeRequestInput): Promise<void> {
     await this.auth.requestEmailCode(body.email);
@@ -171,7 +251,6 @@ export class AuthController {
     description: `코드가 틀렸거나 만료·이미 사용됨. 한 코드에 ${EMAIL_CODE_MAX_ATTEMPTS}번 틀리면 코드가 폐기되어 다시 받아야 함`,
   })
   @ApiForbiddenResponse({ description: '정지된 계정' })
-  @ApiConflictResponse({ description: '카카오로 가입한 이메일 → 카카오 로그인 안내' })
   @ApiTooManyRequestsResponse({ description: '1분에 10번 초과' })
   async verifyEmailCode(
     @Body({ schema: emailCodeVerifySchema }) body: EmailCodeVerifyInput,
@@ -275,7 +354,8 @@ export class AuthController {
     summary: '카카오 로그인 콜백 (카카오가 호출)',
     description: [
       '`/api` 접두사 없음. 직접 부르지 마세요. 카카오 로그인 후 브라우저가 이 주소로 돌아옵니다.',
-      `state를 쿠키와 비교하고, 맞으면 처음이면 가입까지 한 뒤 ${COOKIE_NOTE} 그다음 \`${AFTER_LOGIN_URL}\`로 303 이동합니다.`,
+      `state를 쿠키와 비교하고, 맞으면 로그인한 뒤 ${COOKIE_NOTE} 그다음 \`${AFTER_LOGIN_URL}\`로 303 이동합니다.`,
+      `처음 보는 카카오면 계정을 만들지 않고 카카오 가입 쿠키(10분)를 심은 뒤 \`${KAKAO_SIGNUP_URL}\`로 303 이동합니다. 로그인 화면이 이메일을 받아 \`POST /api/auth/kakao/signup/code\` → \`/verify\`로 가입을 마칩니다.`,
       '같은 콜백 주소가 다시 열려도(새로고침·뒤로가기) 이미 로그인돼 있으면 401 대신 내 정보로 이동합니다.',
       '카카오 연결 모드(`GET /api/me/kakao/link`로 시작)면 로그인하지 않고 그 계정에 카카오를 연결한 뒤, 연결을 시작한 호스트의 `/api/me`로 303 이동합니다.',
     ].join('\n\n'),
@@ -283,8 +363,11 @@ export class AuthController {
   @ApiQuery({ name: 'code', required: false, description: '카카오 인가 코드' })
   @ApiQuery({ name: 'state', required: false, description: '`GET /auth/kakao`에서 발급한 값 (state 쿠키와 같아야 함)' })
   @ApiQuery({ name: 'error', required: false, description: '사용자가 취소하면 카카오가 붙여 보냄 (예: access_denied)' })
-  @ApiResponse({ status: 303, description: `로그인 성공 → \`${AFTER_LOGIN_URL}\` (이미 로그인된 상태에서 다시 열린 경우도 포함)` })
-  @ApiBadRequestResponse({ description: 'code가 없음, 또는 카카오 계정 이메일을 받지 못함' })
+  @ApiResponse({
+    status: 303,
+    description: `로그인 성공 → \`${AFTER_LOGIN_URL}\` (이미 로그인된 상태에서 다시 열린 경우도 포함). 처음 보는 카카오 → 카카오 가입 쿠키를 심고 \`${KAKAO_SIGNUP_URL}\`(이메일 확인)`,
+  })
+  @ApiBadRequestResponse({ description: 'code가 없음' })
   @ApiUnauthorizedResponse({ description: '로그인 취소, state 불일치·만료(10분), 인가 코드가 틀렸거나 이미 씀 → `/auth/kakao`에서 다시 시작' })
   @ApiForbiddenResponse({ description: '정지된 계정' })
   @ApiConflictResponse({ description: '(연결 모드) 이 카카오가 이미 다른 계정에 연결됐거나, 이 계정에 이미 다른 카카오가 연결됨' })
@@ -314,10 +397,37 @@ export class AuthController {
       clearKakaoReauth(res, this.config.secureCookies);
       return res.redirect(303, ticket.returnTo);
     }
-    const user = await this.auth.loginWithKakao(code, req.ip);
-    await this.setTokens(user, 'kakao', res);
+    const result = await this.auth.loginWithKakao(code, req.ip);
+    if ('signup' in result) {
+      this.startKakaoSignup(res, result.signup);
+      return res.redirect(303, KAKAO_SIGNUP_URL);
+    }
+    await this.setTokens(result.user, 'kakao', res);
     clearKakaoReauth(res, this.config.secureCookies);
     res.redirect(303, AFTER_LOGIN_URL);
+  }
+
+  /** 처음 보는 카카오: 이메일 확인 API에만 실리는 가입 티켓 쿠키(10분)를 심음 */
+  private startKakaoSignup(res: Response, profile: KakaoProfile) {
+    const ticket = signKakaoSignupTicket(this.config.jwt.accessSecret, {
+      kakaoId: profile.id,
+      nickname: profile.nickname,
+      providerEmail: profile.email,
+      exp: Date.now() + KAKAO_SIGNUP_TTL_MS,
+    });
+    res.cookie(KAKAO_SIGNUP_COOKIE, ticket, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: this.config.secureCookies,
+      path: KAKAO_SIGNUP_COOKIE_PATH,
+      maxAge: KAKAO_SIGNUP_TTL_MS,
+    });
+  }
+
+  private kakaoSignupTicket(req: Request): KakaoSignupTicket {
+    const ticket = verifyKakaoSignupTicket(this.config.jwt.accessSecret, readCookie(req.headers.cookie, KAKAO_SIGNUP_COOKIE));
+    if (!ticket) throw new UnauthorizedException(KAKAO_SIGNUP_EXPIRED);
+    return ticket;
   }
 
   /** 토큰 발급 → 쿠키 → 내 정보 응답 */

@@ -66,6 +66,8 @@ PostgreSQL DB 하나(`DB_NAME`)를 스키마 두 개로 나눠 쓰고, 연결은
 | `POST /api/auth/signup` `{ email, password, name }` | 이메일 가입 → 바로 로그인 (201, 중복 409) |
 | `POST /api/auth/login` `{ email, password }` | 이메일 로그인 |
 | `POST /api/auth/kakao` `{ code }` | 프런트가 받은 인가 코드로 로그인 (스웨거) |
+| `POST /api/auth/kakao/signup/code` `{ email }` | 처음 보는 카카오: 입력한 이메일로 인증 코드 보내기 |
+| `POST /api/auth/kakao/signup/verify` `{ email, code }` | 처음 보는 카카오: 코드 확인 후 가입(같은 이메일 계정이 있으면 그 계정에 연결) |
 | `POST /api/auth/refresh` | access 토큰 재발급. 401이면 다시 로그인 |
 | `POST /api/auth/logout` | 로그아웃 (204) |
 | `GET /api/me` | 내 정보 (로그인 필요) |
@@ -83,6 +85,7 @@ PostgreSQL DB 하나(`DB_NAME`)를 스키마 두 개로 나눠 쓰고, 연결은
 - 카카오 콘솔에서 Client Secret을 켰다면 `.env`의 `KAKAO_CLIENT_SECRET`이 꼭 있어야 합니다(없으면 KOE010).
 - 비밀번호: 8~64자, 영문+숫자. scrypt 해시로만 저장. 틀린 비밀번호와 없는 이메일은 같은 401.
 - 로그인·가입·카카오 로그인은 같은 IP에서 1분에 `SIGN_IN_RATE_LIMIT`(기본 10)번까지 (넘으면 429). 나머지 API는 1분에 100번.
+- 처음 보는 카카오로 로그인하면 계정을 바로 만들지 않습니다. 콜백은 가입 쿠키(10분)를 심고 `/login?kakao=signup`으로 보내고, `POST /api/auth/kakao`는 202를 돌려줍니다. 사용자가 입력한 이메일을 코드로 확인한 뒤에 가입하며, 카카오 계정 이메일은 쓰지 않습니다.
 - 테스트: `npm run test:e2e` (도커 PostgreSQL과 `migration:run` 필요, 카카오는 가짜로 대체)
 
 ## 테이블을 바꿀 때 (마이그레이션)
