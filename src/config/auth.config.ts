@@ -14,7 +14,7 @@ export interface AuthConfig {
      * KAKAO_FORCE_LOGIN=true/false로 정하고, 없으면 개발 환경에서만 true
      */
     forceLogin: boolean;
-    /** 로그인할 때 요청할 동의항목 (쉼표 구분). 카카오 콘솔 > 동의항목에서 켜 둔 항목만 넣을 수 있음. account_email은 항상 포함 */
+    /** 로그인할 때 요청할 동의항목 (쉼표 구분). 카카오 콘솔 > 동의항목에서 켜 둔 항목만 넣을 수 있음 */
     scope: string;
     /**
      * 카카오 Admin 키 (내 애플리케이션 > 앱 키 > Admin 키). 탈퇴·카카오 연결 해제 때 카카오 쪽 앱 연결도 끊는 데 씀.
@@ -47,15 +47,11 @@ export function parseCookieDomain(value: string | undefined): string | undefined
   return domain;
 }
 
-/** 기본 동의항목: 닉네임(가입 이름) + 카카오계정 이메일 */
-export const DEFAULT_KAKAO_SCOPE = 'profile_nickname,account_email';
-/** 카카오 로그인은 이메일이 있어야 가입·로그인되므로 KAKAO_SCOPE에 빠져 있어도 항상 요청 */
-export const REQUIRED_KAKAO_SCOPE = 'account_email';
+/** 기본 동의항목: 닉네임(가입 이름). 계정 이메일은 카카오에서 받지 않고 가입할 때 사용자가 입력해 코드로 확인함 */
+export const DEFAULT_KAKAO_SCOPE = 'profile_nickname';
 
 function kakaoScope(raw: string | undefined): string {
-  const items = (raw || DEFAULT_KAKAO_SCOPE).split(',').map((s) => s.trim()).filter(Boolean);
-  if (!items.includes(REQUIRED_KAKAO_SCOPE)) items.push(REQUIRED_KAKAO_SCOPE);
-  return items.join(',');
+  return (raw || DEFAULT_KAKAO_SCOPE).split(',').map((s) => s.trim()).filter(Boolean).join(',');
 }
 
 /** '15m', '14d' 형식만 허용 (쿠키 maxAge 계산과 같은 형식) */
